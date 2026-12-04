@@ -108,20 +108,46 @@ export function verifyAuthToken(token: string): string | null {
   }
 }
 
-export function toPublicUser(u: StoredUser): UserProfile {
+export function isSupportCoordinatorUser(
+  u: Pick<StoredUser, 'id' | 'email' | 'role'>,
+  supportEmail?: string
+): boolean {
+  if (u.role !== 'management') return false;
+  const email = (u.email || '').trim().toLowerCase();
+  const configured = (supportEmail || SUPPORT_DEFAULT_EMAIL).trim().toLowerCase();
+  return (
+    u.id === 'gestao_milka' ||
+    email === SUPPORT_DEFAULT_EMAIL.toLowerCase() ||
+    (Boolean(configured) && email === configured)
+  );
+}
+
+export function toPublicUser(u: StoredUser, supportEmail?: string): UserProfile {
   const resolvedCourse =
     u.course || (u.role === 'student' ? TURMA_COURSES[u.turma] || '' : undefined);
+  const resolvedTeaching =
+    u.role === 'teacher'
+      ? Array.isArray(u.teachingTurmas) && u.teachingTurmas.length > 0
+        ? u.teachingTurmas
+        : u.dtTurma
+          ? [u.dtTurma]
+          : TURMAS.includes(u.turma)
+            ? [u.turma]
+            : []
+      : undefined;
   return {
     id: u.id,
     name: u.name,
     email: u.email,
     role: u.role,
     isLeader: Boolean(u.isLeader),
+    isSupportCoordinator: isSupportCoordinatorUser(u, supportEmail),
     managementRole: u.managementRole,
     lgpdAcceptedAt: u.lgpdAcceptedAt,
     turma: u.turma,
     course: resolvedCourse,
     dtTurma: u.dtTurma,
+    teachingTurmas: resolvedTeaching,
     subjectSpecialty: u.subjectSpecialty,
     skills: u.skills,
     customSkills: Array.isArray(u.customSkills) ? u.customSkills : [],
@@ -186,6 +212,7 @@ function buildDefaultStaffDirectory(): StaffDirectoryEntry[] {
     role: s.defaultRole,
     subject: s.defaultSubject,
     dtTurma: '',
+    teachingTurmas: [],
     isSupportLead: s.defaultRole === 'support',
   }));
 }
@@ -374,6 +401,19 @@ function buildSeedState(): DatabaseState {
       passwordHash: defaultPass,
       createdAt: new Date(now.getTime() - 19 * 86400000).toISOString(),
     },
+    {
+      id: 'stu_teste_local',
+      name: 'Aluno Teste',
+      email: 'aluno.teste@aluno.ce.gov.br',
+      role: 'student',
+      turma: '2º A',
+      course: TURMA_COURSES['2º A'],
+      skills: ['roteiro', 'design', 'pesquisa'],
+      preference: 'equilibrado',
+      bio: 'Conta local de estudante para testes.',
+      passwordHash: hashPassword('123456'),
+      createdAt: now.toISOString(),
+    },
   ];
 
   // Estudantes reais da relação oficial de matriculados 2026 (1º A — Técnico em Administração)
@@ -496,14 +536,43 @@ function buildSeedState(): DatabaseState {
       name: 'Prof. Horácio Moura',
       email: 'horacio.moura@prof.ce.gov.br',
       role: 'teacher',
-      turma: '2º A',
-      dtTurma: '2º A',
-      subjectSpecialty: 'Português e Literatura',
+      turma: '2º D',
+      dtTurma: '2º D',
+      teachingTurmas: ['2º A', '2º B', '2º C', '2º D'],
+      subjectSpecialty: 'Educação Digital / Projetos',
       skills: ['mediacao', 'organizacao', 'pesquisa'],
       preference: 'equilibrado',
-      bio: 'Professor e Diretor de Turma do 2º A.',
+      bio: 'Professor e Diretor de Turma do 2º D.',
       passwordHash: defaultPass,
       createdAt: new Date(now.getTime() - 30 * 86400000).toISOString(),
+    },
+    {
+      id: 'prof_alberto',
+      name: 'Alberto Neto Mota Silva',
+      email: 'alberto.mota@prof.ce.gov.br',
+      role: 'teacher',
+      turma: '1º A',
+      teachingTurmas: ['1º A', '2º A'],
+      subjectSpecialty: 'Administração / TGA / Custos',
+      skills: ['organizacao'],
+      preference: 'equilibrado',
+      bio: 'Professor de Administração do 1º A e 2º A.',
+      passwordHash: defaultPass,
+      createdAt: new Date(now.getTime() - 29 * 86400000).toISOString(),
+    },
+    {
+      id: 'prof_teste_local',
+      name: 'Professor Teste',
+      email: 'professor.teste@prof.ce.gov.br',
+      role: 'teacher',
+      turma: '2º A',
+      teachingTurmas: ['1º A', '2º A'],
+      subjectSpecialty: 'Português',
+      skills: ['organizacao'],
+      preference: 'equilibrado',
+      bio: 'Conta local de professor para testes.',
+      passwordHash: hashPassword('123456'),
+      createdAt: now.toISOString(),
     },
     {
       id: 'gestao_milka',
@@ -515,7 +584,7 @@ function buildSeedState(): DatabaseState {
       subjectSpecialty: 'Acolhimento Escolar',
       skills: ['mediacao', 'organizacao'],
       preference: 'equilibrado',
-      bio: 'Rede de Apoio da EEEP Adriano Nobre · Acompanhamento direto do Alerta Vermelho.',
+      bio: 'Coordenadora · Rede de Apoio da EEEP Adriano Nobre.',
       passwordHash: defaultPass,
       createdAt: new Date(now.getTime() - 30 * 86400000).toISOString(),
     },
@@ -847,24 +916,26 @@ function buildSeedState(): DatabaseState {
       id: 'dnotice_1',
       teacherId: 'prof_horacio',
       teacherName: 'Prof. Horácio Moura',
-      turma: '2º A',
+      turma: '2º D',
       scope: 'dt',
+      targetAudience: 'students',
       kind: 'aviso',
-      title: 'Roda de convivência e preparação Ceará Científico',
+      title: 'Roda de convivência — Ceará Científico',
       message:
-        'Na quarta-feira teremos 20 minutos dedicados ao acolhimento da turma e alinhamento com o líder Carlos Keirrison sobre as equipes.',
+        'Na quarta-feira teremos 20 minutos de acolhimento com a turma e alinhamento das equipes.',
       createdAt: new Date(now.getTime() - 2 * 86400000).toISOString(),
     },
     {
       id: 'dnotice_2',
       teacherId: 'prof_horacio',
       teacherName: 'Prof. Horácio Moura',
-      turma: '2º A',
+      turma: '2º D',
       scope: 'dt',
+      targetAudience: 'both',
       kind: 'recado',
-      title: 'Espaço aberto de escuta',
+      title: 'Alinhamento semanal da turma',
       message:
-        'Percebi que alguns dias desta semana foram mais pesados. Se precisarem conversar sobre provas ou convivência, contem comigo e com a Rede de Apoio da escola.',
+        'Semana de avaliações — vamos manter escuta ativa com a turma e contar com a Rede de Apoio sempre que necessário.',
       createdAt: new Date(now.getTime() - 1 * 86400000).toISOString(),
     },
   ];
@@ -902,6 +973,10 @@ function migrateDbIfNeeded(db: DatabaseState): { db: DatabaseState; changed: boo
         notice.scope = notice.turma === 'GERAL' ? 'geral' : 'dt';
         changed = true;
       }
+      if (notice.scope === 'dt' && !notice.targetAudience) {
+        notice.targetAudience = 'students';
+        changed = true;
+      }
     }
     if (!db.directorNotices.some((n) => n.scope === 'geral')) {
       db.directorNotices.unshift({
@@ -927,6 +1002,30 @@ function migrateDbIfNeeded(db: DatabaseState): { db: DatabaseState; changed: boo
     db.staffDirectory = buildDefaultStaffDirectory();
     changed = true;
   } else {
+    for (const official of OFFICIAL_STAFF_2026) {
+      const existing = db.staffDirectory.find(
+        (s) => s.number === official.number || s.name.toLowerCase() === official.name.toLowerCase()
+      );
+      if (!existing) {
+        db.staffDirectory.push({
+          id: `staff_${official.number}`,
+          number: official.number,
+          name: official.name,
+          email: official.defaultRole === 'support' ? SUPPORT_DEFAULT_EMAIL : '',
+          role: official.defaultRole,
+          subject: official.defaultSubject,
+          dtTurma: '',
+          teachingTurmas: [],
+          isSupportLead: official.defaultRole === 'support',
+        });
+        changed = true;
+      } else {
+        if (!existing.subject && official.defaultSubject) {
+          existing.subject = official.defaultSubject;
+          changed = true;
+        }
+      }
+    }
     const supportLead = db.staffDirectory.find((s) => s.isSupportLead);
     if (supportLead && !supportLead.email) {
       supportLead.email = SUPPORT_DEFAULT_EMAIL;
@@ -950,6 +1049,70 @@ function migrateDbIfNeeded(db: DatabaseState): { db: DatabaseState; changed: boo
     }
   }
 
+  if (!db.users.some((u) => u.email.toLowerCase() === 'aluno.teste@aluno.ce.gov.br')) {
+    db.users.push({
+      id: 'stu_teste_local',
+      name: 'Aluno Teste',
+      email: 'aluno.teste@aluno.ce.gov.br',
+      role: 'student',
+      turma: '2º A',
+      course: TURMA_COURSES['2º A'],
+      skills: ['roteiro', 'design', 'pesquisa'],
+      preference: 'equilibrado',
+      bio: 'Conta local de estudante para testes.',
+      passwordHash: hashPassword('123456'),
+      createdAt: new Date().toISOString(),
+    });
+    changed = true;
+  }
+
+  if (!db.users.some((u) => u.email.toLowerCase() === 'professor.teste@prof.ce.gov.br')) {
+    db.users.push({
+      id: 'prof_teste_local',
+      name: 'Professor Teste',
+      email: 'professor.teste@prof.ce.gov.br',
+      role: 'teacher',
+      turma: '2º A',
+      teachingTurmas: ['1º A', '2º A'],
+      subjectSpecialty: 'Português',
+      skills: ['organizacao'],
+      preference: 'equilibrado',
+      bio: 'Conta local de professor para testes.',
+      passwordHash: hashPassword('123456'),
+      createdAt: new Date().toISOString(),
+    });
+    changed = true;
+  }
+
+  if (!db.users.some((u) => u.id === 'prof_alberto')) {
+    db.users.push({
+      id: 'prof_alberto',
+      name: 'Alberto Neto Mota Silva',
+      email: 'alberto.mota@prof.ce.gov.br',
+      role: 'teacher',
+      turma: '1º A',
+      teachingTurmas: ['1º A', '2º A'],
+      subjectSpecialty: 'Administração / TGA / Custos',
+      skills: ['organizacao'],
+      preference: 'equilibrado',
+      bio: 'Professor de Administração do 1º A e 2º A.',
+      passwordHash: hashPassword('ceara2026'),
+      createdAt: new Date().toISOString(),
+    });
+    changed = true;
+  }
+
+  const horacioUser = db.users.find((u) => u.id === 'prof_horacio');
+  if (horacioUser && horacioUser.dtTurma !== '2º D') {
+    horacioUser.dtTurma = '2º D';
+    horacioUser.turma = '2º D';
+    horacioUser.teachingTurmas = Array.from(
+      new Set([...(horacioUser.teachingTurmas || []), '2º D'])
+    );
+    horacioUser.bio = 'Professor e Diretor de Turma do 2º D.';
+    changed = true;
+  }
+
   for (const u of db.users) {
     const normalized = normalizeTurmaName(u.turma || '');
     if (normalized !== u.turma) {
@@ -960,8 +1123,11 @@ function migrateDbIfNeeded(db: DatabaseState): { db: DatabaseState; changed: boo
       u.course = TURMA_COURSES[u.turma];
       changed = true;
     }
-    if (u.role === 'teacher' && !u.dtTurma) {
-      u.dtTurma = TURMAS.includes(u.turma) ? u.turma : '2º A';
+    if (u.role === 'teacher' && (!Array.isArray(u.teachingTurmas) || u.teachingTurmas.length === 0)) {
+      const fallback = [u.dtTurma, u.turma].filter(
+        (t): t is string => Boolean(t && TURMAS.includes(t))
+      );
+      u.teachingTurmas = Array.from(new Set(fallback.length > 0 ? fallback : ['2º A']));
       changed = true;
     }
     if ((u.role as string) === 'leader' || (u.id === 'stu_lucas' && !u.isLeader)) {

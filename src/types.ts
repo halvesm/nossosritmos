@@ -45,11 +45,13 @@ export interface UserProfile {
   email: string;
   role: UserRole;
   isLeader?: boolean;
+  isSupportCoordinator?: boolean;
   managementRole?: string;
   lgpdAcceptedAt?: string;
   turma: string;
   course?: string;
   dtTurma?: string;
+  teachingTurmas?: string[];
   subjectSpecialty?: string;
   skills: SkillId[];
   customSkills?: string[];
@@ -91,6 +93,7 @@ export interface StaffDirectoryEntry {
   role: 'teacher' | 'support' | 'management';
   subject: string;
   dtTurma: string;
+  teachingTurmas?: string[];
   isSupportLead?: boolean;
 }
 
@@ -140,16 +143,29 @@ export interface TeacherDayNote {
   createdAt: string;
 }
 
+export type NoticeAudience = 'students' | 'teachers' | 'both';
+
 export interface DirectorNotice {
   id: string;
   teacherId: string;
   teacherName: string;
   turma: string;
   scope?: 'geral' | 'dt';
+  targetAudience?: NoticeAudience;
+  recipientIds?: string[];
+  recipientNames?: string[];
   kind: 'aviso' | 'recado';
   title: string;
   message: string;
   createdAt: string;
+}
+
+export interface TurmaTeacherItem {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  dtTurma?: string;
 }
 
 export interface TurmaDailyMoodSummary {

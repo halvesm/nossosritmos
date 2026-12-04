@@ -245,16 +245,10 @@ export function SkillsRosterTab({
   if (isStudent && mode === 'my-skills') {
     return (
       <div className="space-y-6">
-        <div className="border-b border-[#E8D8D3] pb-5">
-          <p className="text-xs font-semibold text-[#6B1D2F]">
-            EEEP Adriano Nobre · {user.turma} ({user.course || TURMA_COURSES[user.turma] || ''})
-          </p>
-          <h1 className="font-display mt-1 text-2xl font-bold text-[#2B141A] sm:text-3xl">
-            Minhas Habilidades
+        <div className="border-b border-[#E8D8D3] pb-4">
+          <h1 className="font-display text-2xl font-bold text-[#2B141A] sm:text-3xl">
+            Habilidades
           </h1>
-          <p className="mt-1 max-w-2xl text-sm text-[#6E5057]">
-            Marque seus pontos fortes para que o sorteio combine você com colegas de habilidades complementares da sua turma.
-          </p>
         </div>
 
         <form
@@ -428,16 +422,10 @@ export function SkillsRosterTab({
   if (isStudent && mode === 'classmates') {
     return (
       <div className="space-y-6">
-        <div className="border-b border-[#E8D8D3] pb-5">
-          <p className="text-xs font-semibold text-[#6B1D2F]">
-            EEEP Adriano Nobre · {user.course || TURMA_COURSES[user.turma] || ''}
-          </p>
-          <h1 className="font-display mt-1 text-2xl font-bold text-[#2B141A] sm:text-3xl">
+        <div className="border-b border-[#E8D8D3] pb-4">
+          <h1 className="font-display text-2xl font-bold text-[#2B141A] sm:text-3xl">
             Minha Turma — {user.turma}
           </h1>
-          <p className="mt-1 max-w-2xl text-sm text-[#6E5057]">
-            Veja os colegas e habilidades cadastradas apenas na sua turma ({user.turma}).
-          </p>
         </div>
 
         <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6">
@@ -547,18 +535,10 @@ export function SkillsRosterTab({
   // --- STAFF VIEW (Teachers & Management): Clean sub-tabs instead of vertical stack ---
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 border-b border-[#E8D8D3] pb-5 sm:flex-row sm:items-end">
-        <div>
-          <p className="text-xs font-semibold text-[#6B1D2F]">
-            EEEP Adriano Nobre · Visão Institucional 2026
-          </p>
-          <h1 className="font-display mt-1 text-2xl font-bold text-[#2B141A] sm:text-3xl">
-            Turmas, Habilidades e Líderes
-          </h1>
-          <p className="mt-1 max-w-2xl text-sm text-[#6E5057]">
-            Navegue pelas abas abaixo para consultar habilidades por turma, lista oficial de 521 alunos ou incluir estudantes.
-          </p>
-        </div>
+      <div className="border-b border-[#E8D8D3] pb-4">
+        <h1 className="font-display text-2xl font-bold text-[#2B141A] sm:text-3xl">
+          Turmas
+        </h1>
       </div>
 
       {/* Organized horizontal sub-tabs */}

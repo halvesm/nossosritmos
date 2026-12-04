@@ -1,11 +1,9 @@
 import React from 'react';
 import { MOOD_MAP } from '../constants/schoolData.ts';
-import type { MoodId, MoodSticker as MoodStickerType } from '../types.ts';
+import type { MoodId } from '../types.ts';
 
 interface MoodStickerProps {
   moodId: MoodId;
-  sticker?: MoodStickerType | null;
-  preferModernIcon?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg';
 }
 
@@ -16,37 +14,9 @@ const SIZE_CLASSES: Record<NonNullable<MoodStickerProps['size']>, string> = {
   lg: 'h-12 w-12',
 };
 
-/**
- * Modern editorial vector emotion icons + optional custom teacher photo sticker.
- */
-export function MoodSticker({
-  moodId,
-  sticker,
-  preferModernIcon = false,
-  size = 'md',
-}: MoodStickerProps) {
+export function MoodSticker({ moodId, size = 'md' }: MoodStickerProps) {
   const def = MOOD_MAP[moodId];
   const sizeClass = SIZE_CLASSES[size];
-
-  if (sticker && sticker.imageUrl && !preferModernIcon) {
-    return (
-      <span
-        title={
-          sticker.teacherName
-            ? `${def?.label || moodId} · ${sticker.teacherName}`
-            : def?.label || moodId
-        }
-        style={{ borderColor: def?.colorHex || '#6B1D2F' }}
-        className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white shadow-xs ring-2 ring-white ${sizeClass}`}
-      >
-        <img
-          src={sticker.imageUrl}
-          alt={sticker.teacherName || def?.label || moodId}
-          className="h-full w-full object-cover"
-        />
-      </span>
-    );
-  }
 
   return (
     <span
@@ -60,7 +30,6 @@ export function MoodSticker({
 }
 
 function ModernMoodSvg({ moodId, colorHex }: { moodId: MoodId; colorHex: string }) {
-  // Sleek, flat-modern editorial vector badges with expressive minimalist faces
   return (
     <svg viewBox="0 0 40 40" className="h-full w-full">
       <defs>
@@ -150,37 +119,4 @@ function ModernMoodSvg({ moodId, colorHex }: { moodId: MoodId; colorHex: string 
       )}
     </svg>
   );
-}
-
-/**
- * Crops and compresses an uploaded teacher photo into a 220x220 square JPEG data URL
- * so custom teacher stickers stay lightweight and crisp.
- */
-export function resizeImageToStickerDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Não foi possível ler a imagem.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Formato de imagem inválido.'));
-      img.onload = () => {
-        const size = 220;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Erro ao processar imagem.'));
-          return;
-        }
-        const minSide = Math.min(img.width, img.height);
-        const sx = (img.width - minSide) / 2;
-        const sy = (img.height - minSide) / 2;
-        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        resolve(canvas.toDataURL('image/jpeg', 0.84));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
 }

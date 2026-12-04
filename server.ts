@@ -9,6 +9,7 @@ import {
   buildMilkaAlertMessage,
   createAuthToken,
   hashPassword,
+  isSupportCoordinatorUser,
   readDb,
   toPublicUser,
   toStudentRosterItem,
@@ -25,6 +26,11 @@ import {
   normalizeStudentName,
 } from './src/constants/enrolledStudents2026.ts';
 import { TURMAS } from './src/constants/schoolData.ts';
+import {
+  SUPPORT_DEFAULT_EMAIL,
+  SUPPORT_LEAD_NAME,
+  findOfficialStaffByName,
+} from './src/constants/staff2026.ts';
 import type {
   AlertCategory,
   AlertStatus,
@@ -34,6 +40,7 @@ import type {
   MoodEntry,
   MoodId,
   MoodSticker,
+  NoticeAudience,
   RedAlert,
   SchoolMoodAggregate,
   SkillId,
@@ -42,6 +49,7 @@ import type {
   TurmaAlertSummary,
   TurmaDailyMoodSummary,
   TurmaOverviewItem,
+  TurmaTeacherItem,
   UserRole,
 } from './src/types.ts';
 
@@ -151,6 +159,70 @@ function isStaff(role: UserRole): boolean {
   return role === 'teacher' || role === 'management';
 }
 
+function isStudentDomainEmail(email: string): boolean {
+  return email.trim().toLowerCase().endsWith('@aluno.ce.gov.br');
+}
+
+function sanitizeTeachingTurmas(input: unknown, dtTurma?: string): string[] {
+  const list = Array.isArray(input)
+    ? input.filter((t): t is string => typeof t === 'string' && TURMAS.includes(t))
+    : [];
+  const merged = new Set(list);
+  if (dtTurma && TURMAS.includes(dtTurma)) {
+    merged.add(dtTurma);
+  }
+  return Array.from(merged);
+}
+
+function getTeacherAllowedTurmas(user: StoredUser): string[] {
+  if (user.role === 'management') return [...TURMAS];
+  if (user.role === 'student') return TURMAS.includes(user.turma) ? [user.turma] : [];
+  const set = new Set<string>();
+  if (Array.isArray(user.teachingTurmas)) {
+    for (const t of user.teachingTurmas) {
+      if (TURMAS.includes(t)) set.add(t);
+    }
+  }
+  if (user.dtTurma && TURMAS.includes(user.dtTurma)) {
+    set.add(user.dtTurma);
+  }
+  if (set.size === 0 && TURMAS.includes(user.turma)) {
+    set.add(user.turma);
+  }
+  return Array.from(set);
+}
+
+function isNoticeVisibleToUser(
+  notice: DirectorNotice,
+  user: StoredUser,
+  forBell: boolean
+): boolean {
+  const scope = notice.scope || (notice.turma === 'GERAL' ? 'geral' : 'dt');
+  if (scope === 'geral') {
+    if (Array.isArray(notice.recipientIds) && notice.recipientIds.length > 0) {
+      return notice.recipientIds.includes(user.id);
+    }
+    return forBell ? notice.teacherId !== user.id : true;
+  }
+
+  // DT notification for a specific turma
+  if (forBell && notice.teacherId === user.id) {
+    return false;
+  }
+  if (Array.isArray(notice.recipientIds) && notice.recipientIds.length > 0) {
+    return notice.recipientIds.includes(user.id);
+  }
+  const audience: NoticeAudience = notice.targetAudience || 'students';
+  if (user.role === 'student') {
+    return (audience === 'students' || audience === 'both') && user.turma === notice.turma;
+  }
+  if (user.role === 'teacher') {
+    const allowed = getTeacherAllowedTurmas(user);
+    return (audience === 'teachers' || audience === 'both') && allowed.includes(notice.turma);
+  }
+  return false;
+}
+
 function resolveDirectorForTurma(
   db: ReturnType<typeof readDb>,
   turma: string
@@ -238,6 +310,10 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -256,6 +332,7 @@ async function startServer() {
       lgpdAccepted,
       turma,
       dtTurma,
+      teachingTurmas,
       subjectSpecialty,
       skills,
       customSkills,
@@ -282,19 +359,24 @@ async function startServer() {
       return;
     }
 
-    const cleanRole: UserRole =
-      role === 'teacher' || role === 'management' ? role : 'student';
+    const cleanEmail = email.trim().toLowerCase();
+    const forcedStudent = isStudentDomainEmail(cleanEmail);
+    const cleanRole: UserRole = forcedStudent
+      ? 'student'
+      : role === 'teacher' || role === 'management'
+        ? role
+        : 'student';
+
     if (
       cleanRole === 'management' &&
       (typeof managementRole !== 'string' || managementRole.trim().length < 2)
     ) {
       res.status(400).json({
-        error: 'Selecione sua função na gestão (ex.: Diretor, Coordenação, Rede de Apoio ou Secretário).',
+        error: 'Selecione sua função na gestão.',
       });
       return;
     }
 
-    const cleanEmail = email.trim().toLowerCase();
     const cleanManagementRole =
       cleanRole === 'management' && typeof managementRole === 'string'
         ? managementRole.trim().slice(0, 60)
@@ -316,6 +398,41 @@ async function startServer() {
 
     let resolvedName = name.trim().slice(0, 80);
     let resolvedCourse: string | undefined = undefined;
+    let resolvedDtTurma =
+      cleanRole === 'teacher' && typeof dtTurma === 'string' && TURMAS.includes(dtTurma.trim())
+        ? dtTurma.trim()
+        : undefined;
+    let resolvedTeachingTurmas: string[] | undefined = undefined;
+    let resolvedSubject =
+      typeof subjectSpecialty === 'string' ? subjectSpecialty.trim().slice(0, 60) : undefined;
+
+    if (cleanRole === 'teacher') {
+      const matchedStaff =
+        db.staffDirectory.find((s) => s.email && s.email.toLowerCase() === cleanEmail) ||
+        findOfficialStaffByName(resolvedName);
+      const fromInput = sanitizeTeachingTurmas(teachingTurmas, resolvedDtTurma);
+      if (fromInput.length > 0) {
+        resolvedTeachingTurmas = fromInput;
+      } else if (matchedStaff && 'teachingTurmas' in matchedStaff && matchedStaff.teachingTurmas?.length) {
+        resolvedTeachingTurmas = sanitizeTeachingTurmas(matchedStaff.teachingTurmas, resolvedDtTurma);
+      }
+      if (!resolvedTeachingTurmas || resolvedTeachingTurmas.length === 0) {
+        resolvedTeachingTurmas = TURMAS.includes(cleanTurma) ? [cleanTurma] : ['2º A'];
+      }
+      if (!resolvedSubject && matchedStaff) {
+        resolvedSubject =
+          'subject' in matchedStaff ? matchedStaff.subject : matchedStaff.defaultSubject;
+      }
+      if (!resolvedDtTurma && matchedStaff && 'dtTurma' in matchedStaff && matchedStaff.dtTurma) {
+        if (TURMAS.includes(matchedStaff.dtTurma)) {
+          resolvedDtTurma = matchedStaff.dtTurma;
+          if (!resolvedTeachingTurmas.includes(matchedStaff.dtTurma)) {
+            resolvedTeachingTurmas.push(matchedStaff.dtTurma);
+          }
+        }
+      }
+      cleanTurma = resolvedDtTurma || resolvedTeachingTurmas[0] || cleanTurma;
+    }
 
     if (cleanRole === 'student') {
       if (!TURMAS.includes(cleanTurma)) {
@@ -368,12 +485,9 @@ async function startServer() {
       lgpdAcceptedAt: new Date().toISOString(),
       turma: cleanTurma,
       course: resolvedCourse,
-      dtTurma:
-        cleanRole === 'teacher' && typeof dtTurma === 'string' && dtTurma.trim()
-          ? dtTurma.trim().slice(0, 40)
-          : undefined,
-      subjectSpecialty:
-        typeof subjectSpecialty === 'string' ? subjectSpecialty.trim().slice(0, 60) : undefined,
+      dtTurma: resolvedDtTurma,
+      teachingTurmas: resolvedTeachingTurmas,
+      subjectSpecialty: resolvedSubject,
       skills: isStudentOrLeader(cleanRole) ? sanitizeSkills(skills) : [],
       customSkills: isStudentOrLeader(cleanRole) ? sanitizeCustomSkills(customSkills) : [],
       preference: isStudentOrLeader(cleanRole) ? sanitizePreference(preference) : 'equilibrado',
@@ -386,7 +500,9 @@ async function startServer() {
     writeDb(db);
 
     const token = createAuthToken(newUser.id);
-    res.status(201).json({ token, user: toPublicUser(newUser) });
+    res
+      .status(201)
+      .json({ token, user: toPublicUser(newUser, db.supportConfig.supportEmail) });
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -403,18 +519,24 @@ async function startServer() {
       return;
     }
     const token = createAuthToken(user.id);
-    res.json({ token, user: toPublicUser(user) });
+    res.json({ token, user: toPublicUser(user, db.supportConfig.supportEmail) });
   });
 
   app.post('/api/auth/demo', (req, res) => {
     const { role } = req.body ?? {};
     const db = readDb();
     let targetId = 'stu_anaclara';
-    if (role === 'teacher') targetId = 'prof_horacio';
+    if (role === 'teacher') targetId = 'prof_alberto';
+    if (role === 'teacher_dt') targetId = 'prof_horacio';
     if (role === 'management') targetId = 'gestao_milka';
+    if (role === 'management_other') targetId = 'gestao_beatriz';
 
     const validRole: UserRole =
-      role === 'teacher' || role === 'management' ? role : 'student';
+      role === 'teacher' || role === 'teacher_dt'
+        ? 'teacher'
+        : role === 'management' || role === 'management_other'
+          ? 'management'
+          : 'student';
     const user =
       db.users.find((u) => u.id === targetId) ||
       db.users.find((u) => u.role === validRole);
@@ -423,71 +545,235 @@ async function startServer() {
       return;
     }
     const token = createAuthToken(user.id);
-    res.json({ token, user: toPublicUser(user) });
+    res.json({ token, user: toPublicUser(user, db.supportConfig.supportEmail) });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-    res.json({ user: toPublicUser(req.authUser!) });
+    const db = readDb();
+    res.json({ user: toPublicUser(req.authUser!, db.supportConfig.supportEmail) });
   });
 
-  function getFirebaseWebApiKey(): string {
+  function getFirebaseConfig(): { apiKey: string; projectId: string; oAuthClientId: string } {
     try {
       const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-      if (!fs.existsSync(cfgPath)) return '';
+      if (!fs.existsSync(cfgPath)) return { apiKey: '', projectId: '', oAuthClientId: '' };
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      return typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
+      return {
+        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+        projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
+        oAuthClientId: typeof parsed.oAuthClientId === 'string' ? parsed.oAuthClientId : '',
+      };
     } catch {
-      return '';
+      return { apiKey: '', projectId: '', oAuthClientId: '' };
     }
   }
 
-  async function verifyGoogleFirebaseIdToken(idToken: string): Promise<{
+  let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+  async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+    if (cachedFirebaseCerts && Date.now() < cachedFirebaseCerts.expiresAt) {
+      return cachedFirebaseCerts.certs;
+    }
+    const resp = await fetch(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+    );
+    if (!resp.ok) return {};
+    const certs = (await resp.json()) as Record<string, string>;
+    cachedFirebaseCerts = { certs, expiresAt: Date.now() + 3600_000 };
+    return certs;
+  }
+
+  async function verifyFirebaseJwtLocally(
+    idToken: string,
+    projectId: string
+  ): Promise<{
     localId: string;
     email: string;
     displayName?: string;
     photoUrl?: string;
   } | null> {
-    const apiKey = getFirebaseWebApiKey();
-    if (!apiKey) return null;
     try {
-      const response = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        }
-      );
-      if (!response.ok) return null;
-      const payload = (await response.json()) as {
-        users?: Array<{
-          localId?: string;
-          email?: string;
-          displayName?: string;
-          photoUrl?: string;
-        }>;
+      const parts = idToken.split('.');
+      if (parts.length !== 3) return null;
+      const [headerB64, payloadB64, sigB64] = parts;
+      const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf-8')) as {
+        alg?: string;
+        kid?: string;
       };
-      const account = payload.users?.[0];
-      if (!account?.localId || !account?.email) return null;
+      const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
+        aud?: string;
+        iss?: string;
+        sub?: string;
+        user_id?: string;
+        email?: string;
+        name?: string;
+        picture?: string;
+        exp?: number;
+      };
+      if (header.alg !== 'RS256' || !header.kid) return null;
+      if (projectId && payload.aud !== projectId) return null;
+      if (projectId && payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+      if (!payload.exp || payload.exp * 1000 < Date.now() - 60_000) return null;
+      if (!payload.sub || !payload.email) return null;
+
+      const certs = await getFirebasePublicCerts();
+      const cert = certs[header.kid];
+      if (!cert) return null;
+
+      const verifier = crypto.createVerify('RSA-SHA256');
+      verifier.update(`${headerB64}.${payloadB64}`);
+      verifier.end();
+      const valid = verifier.verify(cert, Buffer.from(sigB64, 'base64url'));
+      if (!valid) return null;
+
       return {
-        localId: account.localId,
-        email: account.email.trim().toLowerCase(),
-        displayName: account.displayName?.trim(),
-        photoUrl: account.photoUrl?.trim(),
+        localId: payload.user_id || payload.sub,
+        email: payload.email.trim().toLowerCase(),
+        displayName: payload.name?.trim(),
+        photoUrl: payload.picture?.trim(),
       };
     } catch {
       return null;
     }
   }
 
+  async function verifyGoogleTokenInfo(token: string): Promise<{
+    localId: string;
+    email: string;
+    displayName?: string;
+    photoUrl?: string;
+  } | null> {
+    try {
+      const resp = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        sub?: string;
+        email?: string;
+        name?: string;
+        picture?: string;
+      };
+      if (!data.sub || !data.email) return null;
+      return {
+        localId: data.sub,
+        email: data.email.trim().toLowerCase(),
+        displayName: data.name?.trim(),
+        photoUrl: data.picture?.trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function verifyGoogleAccessToken(accessToken: string): Promise<{
+    localId: string;
+    email: string;
+    displayName?: string;
+    photoUrl?: string;
+  } | null> {
+    try {
+      const resp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        sub?: string;
+        email?: string;
+        name?: string;
+        picture?: string;
+      };
+      if (!data.sub || !data.email) return null;
+      return {
+        localId: data.sub,
+        email: data.email.trim().toLowerCase(),
+        displayName: data.name?.trim(),
+        photoUrl: data.picture?.trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function verifyGoogleCredentials(
+    idToken?: string,
+    accessToken?: string
+  ): Promise<{
+    localId: string;
+    email: string;
+    displayName?: string;
+    photoUrl?: string;
+  } | null> {
+    const cfg = getFirebaseConfig();
+
+    // 1. Cryptographic local verification of Firebase ID token (immune to API key referrer restrictions)
+    if (idToken) {
+      const localVerified = await verifyFirebaseJwtLocally(idToken, cfg.projectId);
+      if (localVerified) return localVerified;
+    }
+
+    // 2. Firebase Identity Toolkit lookup
+    if (idToken && cfg.apiKey) {
+      try {
+        const response = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          }
+        );
+        if (response.ok) {
+          const payload = (await response.json()) as {
+            users?: Array<{
+              localId?: string;
+              email?: string;
+              displayName?: string;
+              photoUrl?: string;
+            }>;
+          };
+          const account = payload.users?.[0];
+          if (account?.localId && account?.email) {
+            return {
+              localId: account.localId,
+              email: account.email.trim().toLowerCase(),
+              displayName: account.displayName?.trim(),
+              photoUrl: account.photoUrl?.trim(),
+            };
+          }
+        }
+      } catch {
+        // Continue to next verification path
+      }
+    }
+
+    // 3. Google OAuth2 ID token (Google Identity Services)
+    if (idToken) {
+      const gisVerified = await verifyGoogleTokenInfo(idToken);
+      if (gisVerified) return gisVerified;
+    }
+
+    // 4. Google OAuth2 access token fallback
+    if (accessToken) {
+      const userinfoVerified = await verifyGoogleAccessToken(accessToken);
+      if (userinfoVerified) return userinfoVerified;
+    }
+
+    return null;
+  }
+
   app.post('/api/auth/google', async (req, res) => {
-    const { idToken, onboarding } = req.body ?? {};
-    if (typeof idToken !== 'string' || idToken.trim().length < 20) {
+    const { idToken, accessToken, onboarding } = req.body ?? {};
+    const cleanIdToken = typeof idToken === 'string' && idToken.trim().length >= 20 ? idToken.trim() : undefined;
+    const cleanAccessToken =
+      typeof accessToken === 'string' && accessToken.trim().length >= 20 ? accessToken.trim() : undefined;
+
+    if (!cleanIdToken && !cleanAccessToken) {
       res.status(400).json({ error: 'Token Google inválido.' });
       return;
     }
 
-    const googleAccount = await verifyGoogleFirebaseIdToken(idToken.trim());
+    const googleAccount = await verifyGoogleCredentials(cleanIdToken, cleanAccessToken);
     if (!googleAccount) {
       res.status(401).json({
         error: 'Não foi possível validar sua conta Google. Tente entrar novamente.',
@@ -496,6 +782,12 @@ async function startServer() {
     }
 
     const db = readDb();
+    const forcedStudent = isStudentDomainEmail(googleAccount.email);
+    const isMilcaEmail =
+      googleAccount.email === SUPPORT_DEFAULT_EMAIL.toLowerCase() ||
+      (db.supportConfig.supportEmail &&
+        googleAccount.email === db.supportConfig.supportEmail.trim().toLowerCase());
+
     const existing = db.users.find(
       (u) =>
         (u.googleUid && u.googleUid === googleAccount.localId) ||
@@ -507,19 +799,49 @@ async function startServer() {
       if (googleAccount.photoUrl) {
         existing.photoUrl = googleAccount.photoUrl;
       }
+      // Enforce student role if account has @aluno.ce.gov.br domain
+      if (forcedStudent && existing.role !== 'student') {
+        existing.role = 'student';
+        existing.dtTurma = undefined;
+        existing.teachingTurmas = undefined;
+      }
       writeDb(db);
       const token = createAuthToken(existing.id);
-      res.json({ status: 'authenticated', token, user: toPublicUser(existing) });
+      res.json({
+        status: 'authenticated',
+        token,
+        user: toPublicUser(existing, db.supportConfig.supportEmail),
+      });
       return;
     }
 
     if (!onboarding || typeof onboarding !== 'object') {
-      const staffMatch = db.staffDirectory.find(
-        (s) => s.email && s.email.toLowerCase() === googleAccount.email
-      );
+      const staffMatch = forcedStudent
+        ? undefined
+        : db.staffDirectory.find(
+            (s) => s.email && s.email.toLowerCase() === googleAccount.email
+          ) ||
+          (googleAccount.displayName
+            ? (() => {
+                const off = findOfficialStaffByName(googleAccount.displayName);
+                return off
+                  ? db.staffDirectory.find((s) => s.number === off.number)
+                  : undefined;
+              })()
+            : undefined);
       const enrolledHint = googleAccount.displayName
         ? findEnrolledStudent(googleAccount.displayName)
         : null;
+
+      const suggestedRole: UserRole = forcedStudent
+        ? 'student'
+        : isMilcaEmail
+          ? 'management'
+          : staffMatch
+            ? staffMatch.role === 'management' || staffMatch.role === 'support'
+              ? 'management'
+              : 'teacher'
+            : 'student';
 
       res.json({
         status: 'needs_onboarding',
@@ -529,15 +851,19 @@ async function startServer() {
           photoUrl: googleAccount.photoUrl || '',
         },
         hints: {
-          suggestedRole: staffMatch
-            ? staffMatch.role === 'management'
-              ? 'management'
-              : 'teacher'
-            : 'student',
+          lockedRole: forcedStudent ? ('student' as UserRole) : undefined,
+          suggestedRole,
+          suggestedManagementRole: isMilcaEmail ? 'Rede de Apoio' : undefined,
           suggestedTurma: enrolledHint?.turma || staffMatch?.dtTurma || '2º A',
-          suggestedName: enrolledHint?.name || staffMatch?.name || googleAccount.displayName || '',
+          suggestedName:
+            (isMilcaEmail ? SUPPORT_LEAD_NAME : '') ||
+            enrolledHint?.name ||
+            staffMatch?.name ||
+            googleAccount.displayName ||
+            '',
           suggestedSubject: staffMatch?.subject || '',
           suggestedDtTurma: staffMatch?.dtTurma || '',
+          suggestedTeachingTurmas: staffMatch?.teachingTurmas || [],
         },
       });
       return;
@@ -551,6 +877,7 @@ async function startServer() {
       lgpdAccepted,
       turma,
       dtTurma,
+      teachingTurmas,
       subjectSpecialty,
     } = onboarding as Record<string, unknown>;
 
@@ -561,22 +888,32 @@ async function startServer() {
       return;
     }
 
-    const cleanRole: UserRole =
-      role === 'teacher' || role === 'management' ? role : 'student';
+    const cleanRole: UserRole = forcedStudent
+      ? 'student'
+      : isMilcaEmail
+        ? 'management'
+        : role === 'teacher' || role === 'management'
+          ? role
+          : 'student';
 
     if (
       cleanRole === 'management' &&
+      !isMilcaEmail &&
       (typeof managementRole !== 'string' || managementRole.trim().length < 2)
     ) {
       res.status(400).json({
-        error: 'Selecione sua função na gestão (ex.: Diretor, Coordenação, Rede de Apoio ou Secretário).',
+        error: 'Selecione sua função na gestão.',
       });
       return;
     }
 
     const cleanManagementRole =
-      cleanRole === 'management' && typeof managementRole === 'string'
-        ? managementRole.trim().slice(0, 60)
+      cleanRole === 'management'
+        ? isMilcaEmail
+          ? 'Rede de Apoio'
+          : typeof managementRole === 'string'
+            ? managementRole.trim().slice(0, 60)
+            : 'Gestão Escolar'
         : undefined;
 
     const candidateName =
@@ -598,6 +935,33 @@ async function startServer() {
 
     let resolvedName = candidateName;
     let resolvedCourse: string | undefined = undefined;
+    let resolvedDtTurma =
+      cleanRole === 'teacher' && typeof dtTurma === 'string' && TURMAS.includes(dtTurma.trim())
+        ? dtTurma.trim()
+        : undefined;
+    let resolvedTeachingTurmas: string[] | undefined = undefined;
+    let resolvedSubject =
+      typeof subjectSpecialty === 'string' ? subjectSpecialty.trim().slice(0, 60) : undefined;
+
+    if (cleanRole === 'teacher') {
+      const matchedStaff =
+        db.staffDirectory.find((s) => s.email && s.email.toLowerCase() === googleAccount.email) ||
+        findOfficialStaffByName(resolvedName);
+      const fromInput = sanitizeTeachingTurmas(teachingTurmas, resolvedDtTurma);
+      if (fromInput.length > 0) {
+        resolvedTeachingTurmas = fromInput;
+      } else if (matchedStaff && 'teachingTurmas' in matchedStaff && matchedStaff.teachingTurmas?.length) {
+        resolvedTeachingTurmas = sanitizeTeachingTurmas(matchedStaff.teachingTurmas, resolvedDtTurma);
+      }
+      if (!resolvedTeachingTurmas || resolvedTeachingTurmas.length === 0) {
+        resolvedTeachingTurmas = TURMAS.includes(cleanTurma) ? [cleanTurma] : ['2º A'];
+      }
+      if (!resolvedSubject && matchedStaff) {
+        resolvedSubject =
+          'subject' in matchedStaff ? matchedStaff.subject : matchedStaff.defaultSubject;
+      }
+      cleanTurma = resolvedDtTurma || resolvedTeachingTurmas[0] || cleanTurma;
+    }
 
     if (cleanRole === 'student') {
       if (!TURMAS.includes(cleanTurma)) {
@@ -628,9 +992,16 @@ async function startServer() {
           normalizeStudentName(u.name) === normalizedMatch
       );
       if (alreadyRegistered) {
-        res.status(409).json({
-          error:
-            'Este(a) estudante já possui cadastro ativo com outro e-mail. Use "Já tenho conta" ou peça apoio à gestão para vincular.',
+        // Link Google account to the existing student profile seamlessly if student matches!
+        alreadyRegistered.googleUid = googleAccount.localId;
+        if (googleAccount.photoUrl) alreadyRegistered.photoUrl = googleAccount.photoUrl;
+        if (forcedStudent) alreadyRegistered.email = googleAccount.email;
+        writeDb(db);
+        const token = createAuthToken(alreadyRegistered.id);
+        res.json({
+          status: 'authenticated',
+          token,
+          user: toPublicUser(alreadyRegistered, db.supportConfig.supportEmail),
         });
         return;
       }
@@ -652,12 +1023,9 @@ async function startServer() {
       lgpdAcceptedAt: new Date().toISOString(),
       turma: cleanTurma,
       course: resolvedCourse,
-      dtTurma:
-        cleanRole === 'teacher' && typeof dtTurma === 'string' && dtTurma.trim()
-          ? dtTurma.trim().slice(0, 40)
-          : undefined,
-      subjectSpecialty:
-        typeof subjectSpecialty === 'string' ? subjectSpecialty.trim().slice(0, 60) : undefined,
+      dtTurma: resolvedDtTurma,
+      teachingTurmas: resolvedTeachingTurmas,
+      subjectSpecialty: resolvedSubject,
       skills: [],
       customSkills: [],
       preference: 'equilibrado',
@@ -670,7 +1038,11 @@ async function startServer() {
     writeDb(db);
 
     const token = createAuthToken(newUser.id);
-    res.status(201).json({ status: 'authenticated', token, user: toPublicUser(newUser) });
+    res.status(201).json({
+      status: 'authenticated',
+      token,
+      user: toPublicUser(newUser, db.supportConfig.supportEmail),
+    });
   });
 
   // --- Profile & Student Roster Routes ---
@@ -682,6 +1054,7 @@ async function startServer() {
       bio,
       turma,
       dtTurma,
+      teachingTurmas,
       name,
       subjectSpecialty,
       managementRole,
@@ -707,8 +1080,19 @@ async function startServer() {
       }
     }
 
-    if (typeof dtTurma === 'string') {
-      user.dtTurma = dtTurma.trim() ? dtTurma.trim().slice(0, 40) : undefined;
+    if (user.role === 'teacher') {
+      if (typeof dtTurma === 'string') {
+        user.dtTurma =
+          dtTurma.trim() && TURMAS.includes(dtTurma.trim()) ? dtTurma.trim() : undefined;
+      }
+      if (Array.isArray(teachingTurmas)) {
+        const cleaned = sanitizeTeachingTurmas(teachingTurmas, user.dtTurma);
+        if (cleaned.length > 0) {
+          user.teachingTurmas = cleaned;
+        }
+      } else if (user.dtTurma) {
+        user.teachingTurmas = sanitizeTeachingTurmas(user.teachingTurmas || [], user.dtTurma);
+      }
     }
     if (typeof subjectSpecialty === 'string') {
       user.subjectSpecialty = subjectSpecialty.trim().slice(0, 60);
@@ -718,7 +1102,7 @@ async function startServer() {
     }
 
     writeDb(db);
-    res.json({ user: toPublicUser(user) });
+    res.json({ user: toPublicUser(user, db.supportConfig.supportEmail) });
   };
 
   app.put('/api/profile/skills', requireAuth, updateProfileHandler);
@@ -726,31 +1110,58 @@ async function startServer() {
 
   app.get('/api/students', requireAuth, (req: AuthenticatedRequest, res) => {
     const requestedTurma = typeof req.query.turma === 'string' ? req.query.turma : '';
-    const turmaFilter = isStudentOrLeader(req.authUser!.role)
-      ? req.authUser!.turma
-      : requestedTurma;
+    const user = req.authUser!;
     const db = readDb();
+
+    if (isStudentOrLeader(user.role)) {
+      const students = db.users
+        .filter((u) => isStudentOrLeader(u.role) && u.turma === user.turma)
+        .map(toStudentRosterItem)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      res.json({ students });
+      return;
+    }
+
+    if (user.role === 'teacher') {
+      const allowed = getTeacherAllowedTurmas(user);
+      if (requestedTurma && !allowed.includes(requestedTurma)) {
+        res.status(403).json({ error: 'Você só tem acesso às turmas em que dá aula.' });
+        return;
+      }
+      const allowedSet = new Set(requestedTurma ? [requestedTurma] : allowed);
+      const students = db.users
+        .filter((u) => isStudentOrLeader(u.role) && allowedSet.has(u.turma))
+        .map(toStudentRosterItem)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      res.json({ students });
+      return;
+    }
+
     const students = db.users
-      .filter((u) => isStudentOrLeader(u.role) && (!turmaFilter || u.turma === turmaFilter))
+      .filter((u) => isStudentOrLeader(u.role) && (!requestedTurma || u.turma === requestedTurma))
       .map(toStudentRosterItem)
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     res.json({ students });
   });
 
   app.post('/api/students', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (!isStaff(req.authUser!.role)) {
+    const user = req.authUser!;
+    const { name, turma, skills, customSkills, preference, bio, isLeader } = req.body ?? {};
+    const cleanTurma =
+      typeof turma === 'string' && turma.trim().length > 0 ? turma.trim().slice(0, 40) : '2º A';
+
+    const canAdd =
+      user.role === 'management' || (user.role === 'teacher' && user.dtTurma === cleanTurma);
+    if (!canAdd) {
       res.status(403).json({
-        error: 'Apenas professores e gestão podem cadastrar estudantes manualmente na turma.',
+        error: 'Apenas a Gestão ou o Diretor desta turma pode cadastrar estudantes.',
       });
       return;
     }
-    const { name, turma, skills, customSkills, preference, bio, isLeader } = req.body ?? {};
     if (typeof name !== 'string' || name.trim().length < 2) {
       res.status(400).json({ error: 'Informe o nome completo do(a) estudante.' });
       return;
     }
-    const cleanTurma =
-      typeof turma === 'string' && turma.trim().length > 0 ? turma.trim().slice(0, 40) : '2º A';
 
     if (!TURMAS.includes(cleanTurma)) {
       res.status(400).json({ error: 'Selecione uma turma oficial de 1º A a 3º D.' });
@@ -815,11 +1226,16 @@ async function startServer() {
   });
 
   app.get('/api/enrollment/roster', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (!isStaff(req.authUser!.role)) {
-      res.status(403).json({ error: 'Acesso restrito a professores e gestão.' });
+    const user = req.authUser!;
+    const turmaFilter = typeof req.query.turma === 'string' ? req.query.turma : '';
+    const canView =
+      user.role === 'management' ||
+      (user.role === 'teacher' && Boolean(user.dtTurma) && (!turmaFilter || turmaFilter === user.dtTurma));
+    if (!canView) {
+      res.status(403).json({ error: 'Acesso restrito ao Diretor da turma e à Gestão.' });
       return;
     }
-    const turmaFilter = typeof req.query.turma === 'string' ? req.query.turma : '';
+    const effectiveTurma = user.role === 'teacher' ? user.dtTurma || '' : turmaFilter;
     const db = readDb();
     const registeredByKey = new Map<string, StoredUser>();
     for (const u of db.users) {
@@ -828,7 +1244,7 @@ async function startServer() {
     }
 
     const roster: EnrolledRosterStatusItem[] = ENROLLED_STUDENTS_2026.filter(
-      (st) => !turmaFilter || st.turma === turmaFilter
+      (st) => !effectiveTurma || st.turma === effectiveTurma
     ).map((st) => {
       const matched = registeredByKey.get(`${st.turma}::${normalizeStudentName(st.name)}`);
       return {
@@ -846,16 +1262,22 @@ async function startServer() {
 
   app.get('/api/turmas/overview', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = readDb();
-    const allowedTurmas = isStudentOrLeader(req.authUser!.role)
-      ? [req.authUser!.turma]
-      : TURMAS;
+    const user = req.authUser!;
+    const isMilca = isSupportCoordinatorUser(user, db.supportConfig.supportEmail);
+    const allowedTurmas = isStudentOrLeader(user.role)
+      ? [user.turma]
+      : user.role === 'teacher'
+        ? getTeacherAllowedTurmas(user)
+        : TURMAS;
+
     const overview: TurmaOverviewItem[] = allowedTurmas.map((turma) => {
       const members = db.users.filter((u) => u.turma === turma && isStudentOrLeader(u.role));
       const leader = members.find((m) => Boolean(m.isLeader));
       const directorName = resolveDirectorForTurma(db, turma);
-      const activeAlertsCount = db.alerts.filter(
-        (a) => a.reporterTurma === turma && a.status !== 'resolvido'
-      ).length;
+      const canSeeAlertCount = isMilca || (user.role === 'teacher' && user.dtTurma === turma);
+      const activeAlertsCount = canSeeAlertCount
+        ? db.alerts.filter((a) => a.reporterTurma === turma && a.status !== 'resolvido').length
+        : 0;
       return {
         turma,
         course: TURMA_COURSES[turma] || '',
@@ -869,25 +1291,23 @@ async function startServer() {
     res.json({ overview });
   });
 
-  // --- Support Network (Milka) & Institutional Staff Directory ---
+  // --- Support Network (Milca Verônica) & Institutional Staff Directory ---
   app.get('/api/support-config', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = readDb();
-    if (isStaff(req.authUser!.role)) {
-      res.json({ supportConfig: db.supportConfig });
-      return;
-    }
     res.json({
       supportConfig: {
         supportName: db.supportConfig.supportName,
-        supportEmail: db.supportConfig.supportEmail ? 'Configurado' : '',
+        supportEmail: db.supportConfig.supportEmail || SUPPORT_DEFAULT_EMAIL,
       },
+      coordinatorName: SUPPORT_LEAD_NAME,
     });
   });
 
   app.put('/api/support-config', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser!.role !== 'management') {
+    const db = readDb();
+    if (!isSupportCoordinatorUser(req.authUser!, db.supportConfig.supportEmail)) {
       res.status(403).json({
-        error: 'Apenas a Gestão ou Rede de Apoio pode configurar o e-mail de destino.',
+        error: 'Apenas a Coordenadora da Rede de Apoio (Milca Verônica) pode editar esta configuração.',
       });
       return;
     }
@@ -897,7 +1317,6 @@ async function startServer() {
       res.status(400).json({ error: 'Informe um endereço de e-mail válido.' });
       return;
     }
-    const db = readDb();
     db.supportConfig = {
       supportName:
         typeof supportName === 'string' && supportName.trim().length >= 2
@@ -1064,25 +1483,94 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Diretor de Turma & Avisos Gerais ---
+  // --- Diretor de Turma: Targeted Notifications & Bell ---
+  app.get('/api/director/recipients', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    const targetTurma =
+      typeof req.query.turma === 'string' && TURMAS.includes(req.query.turma.trim())
+        ? req.query.turma.trim()
+        : user.dtTurma || '';
+
+    const canAccess =
+      user.role === 'management' || (user.role === 'teacher' && user.dtTurma === targetTurma);
+    if (!canAccess || !targetTurma) {
+      res.status(403).json({ error: 'Acesso restrito ao Diretor desta turma.' });
+      return;
+    }
+
+    const db = readDb();
+    const students = db.users
+      .filter((u) => isStudentOrLeader(u.role) && u.turma === targetTurma)
+      .map((u) => ({ id: u.id, name: u.name, email: u.email, isLeader: Boolean(u.isLeader) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+    const teachers: TurmaTeacherItem[] = db.users
+      .filter(
+        (u) =>
+          u.role === 'teacher' &&
+          u.id !== user.id &&
+          getTeacherAllowedTurmas(u).includes(targetTurma)
+      )
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        subject: u.subjectSpecialty || 'Docência',
+        dtTurma: u.dtTurma,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+    res.json({ turma: targetTurma, students, teachers });
+  });
+
+  app.get('/api/notifications/bell', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = readDb();
+    const user = req.authUser!;
+    const isMilca = isSupportCoordinatorUser(user, db.supportConfig.supportEmail);
+
+    const notices = db.directorNotices
+      .map((n) => ({
+        ...n,
+        scope: n.scope || (n.turma === 'GERAL' ? 'geral' : 'dt'),
+      }))
+      .filter((n) => isNoticeVisibleToUser(n, user, true))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const redAlerts = isMilca
+      ? [...db.alerts]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 20)
+      : [];
+
+    res.json({ notices, redAlerts });
+  });
+
   app.get('/api/director-notices', requireAuth, (req: AuthenticatedRequest, res) => {
     const turmaFilter = typeof req.query.turma === 'string' ? req.query.turma : '';
     const scopeFilter =
       req.query.scope === 'geral' || req.query.scope === 'dt' ? req.query.scope : '';
+    const authoredOnly = req.query.authored === 'true';
+    const forBell = req.query.forBell === 'true';
     const db = readDb();
+    const user = req.authUser!;
+
     let notices = db.directorNotices.map((n) => ({
       ...n,
       scope: n.scope || (n.turma === 'GERAL' ? 'geral' : 'dt'),
     }));
 
-    if (isStudentOrLeader(req.authUser!.role)) {
+    if (authoredOnly && (user.role === 'management' || (user.role === 'teacher' && user.dtTurma))) {
+      const targetTurma = turmaFilter || user.dtTurma || '';
       notices = notices.filter(
-        (n) => n.scope === 'geral' || n.turma === 'GERAL' || n.turma === req.authUser!.turma
+        (n) => n.scope === 'dt' && (!targetTurma || n.turma === targetTurma)
       );
-    } else if (turmaFilter) {
-      notices = notices.filter(
-        (n) => n.scope === 'geral' || n.turma === 'GERAL' || n.turma === turmaFilter
-      );
+    } else {
+      notices = notices.filter((n) => isNoticeVisibleToUser(n, user, forBell));
+      if (turmaFilter && !isStudentOrLeader(user.role)) {
+        notices = notices.filter(
+          (n) => n.scope === 'geral' || n.turma === 'GERAL' || n.turma === turmaFilter
+        );
+      }
     }
 
     if (scopeFilter) {
@@ -1094,40 +1582,71 @@ async function startServer() {
   });
 
   app.post('/api/director-notices', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (!isStaff(req.authUser!.role)) {
+    const user = req.authUser!;
+    const { turma, kind, scope, targetAudience, recipientIds, title, message } = req.body ?? {};
+    const cleanScope: 'geral' | 'dt' = scope === 'geral' ? 'geral' : 'dt';
+
+    if (cleanScope === 'geral' && user.role !== 'management') {
       res.status(403).json({
-        error: 'Apenas professores diretores de turma ou gestão podem publicar avisos.',
+        error: 'Apenas a Gestão pode publicar avisos gerais para toda a escola.',
       });
       return;
     }
-    const { turma, kind, scope, title, message } = req.body ?? {};
-    const cleanScope: 'geral' | 'dt' = scope === 'geral' ? 'geral' : 'dt';
+
     const targetTurma =
       cleanScope === 'geral'
         ? 'GERAL'
         : typeof turma === 'string' && turma.trim()
           ? turma.trim()
-          : req.authUser!.dtTurma;
-    if (!targetTurma) {
-      res.status(400).json({ error: 'Defina primeiro qual turma você é Diretor(a) de Turma.' });
-      return;
+          : user.dtTurma;
+
+    if (cleanScope === 'dt') {
+      const isAuthorizedDt =
+        user.role === 'management' || (user.role === 'teacher' && user.dtTurma === targetTurma);
+      if (!isAuthorizedDt || !targetTurma) {
+        res.status(403).json({
+          error: 'Apenas o Diretor de Turma pode enviar notificações para esta turma.',
+        });
+        return;
+      }
     }
+
     if (typeof title !== 'string' || title.trim().length < 3) {
-      res.status(400).json({ error: 'Informe um título para o aviso ou recado.' });
+      res.status(400).json({ error: 'Informe um título para a notificação.' });
       return;
     }
-    if (typeof message !== 'string' || message.trim().length < 5) {
-      res.status(400).json({ error: 'Escreva o conteúdo do aviso ou recadinho.' });
+    if (typeof message !== 'string' || message.trim().length < 4) {
+      res.status(400).json({ error: 'Escreva a mensagem.' });
       return;
     }
 
+    const cleanAudience: NoticeAudience =
+      targetAudience === 'teachers' || targetAudience === 'both' ? targetAudience : 'students';
+
     const db = readDb();
+    let cleanRecipientIds: string[] | undefined = undefined;
+    let cleanRecipientNames: string[] | undefined = undefined;
+
+    if (Array.isArray(recipientIds) && recipientIds.length > 0) {
+      const validIds = Array.from(
+        new Set(recipientIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+      );
+      const matchedUsers = db.users.filter((u) => validIds.includes(u.id));
+      if (matchedUsers.length > 0) {
+        cleanRecipientIds = matchedUsers.map((u) => u.id);
+        cleanRecipientNames = matchedUsers.map((u) => u.name);
+      }
+    }
+
     const notice: DirectorNotice = {
       id: `dnotice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      teacherId: req.authUser!.id,
-      teacherName: req.authUser!.name,
-      turma: targetTurma.slice(0, 40),
+      teacherId: user.id,
+      teacherName: user.name,
+      turma: (targetTurma || 'GERAL').slice(0, 40),
       scope: cleanScope,
+      targetAudience: cleanScope === 'dt' ? cleanAudience : undefined,
+      recipientIds: cleanRecipientIds,
+      recipientNames: cleanRecipientNames,
       kind: kind === 'recado' ? 'recado' : 'aviso',
       title: title.trim().slice(0, 120),
       message: message.trim().slice(0, 1000),
@@ -1155,20 +1674,32 @@ async function startServer() {
   });
 
   app.get('/api/director/summary', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (!isStaff(req.authUser!.role)) {
+    const user = req.authUser!;
+    if (!isStaff(user.role)) {
       res.status(403).json({ error: 'Acesso restrito a professores e gestão.' });
       return;
     }
-    const targetTurma =
+    const allowedTurmas = getTeacherAllowedTurmas(user);
+    const requestedTurma =
       typeof req.query.turma === 'string' && req.query.turma.trim()
         ? req.query.turma.trim()
-        : req.authUser!.dtTurma || '2º A';
+        : user.dtTurma || allowedTurmas[0] || '2º A';
+
+    if (user.role === 'teacher' && !allowedTurmas.includes(requestedTurma)) {
+      res.status(403).json({ error: 'Você só tem acesso às turmas em que dá aula.' });
+      return;
+    }
+
+    const targetTurma = requestedTurma;
     const monthFilter =
       typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
         ? req.query.month
         : '';
 
     const db = readDb();
+    const isMilca = isSupportCoordinatorUser(user, db.supportConfig.supportEmail);
+    const isDt = user.role === 'teacher' && user.dtTurma === targetTurma;
+
     const turmaStudents = db.users.filter(
       (u) => u.turma === targetTurma && isStudentOrLeader(u.role)
     );
@@ -1218,8 +1749,10 @@ async function startServer() {
       b.date.localeCompare(a.date)
     );
 
-    // Anonymous alert count for this turma (NEVER expose student names or descriptions to teachers/DTs)
-    const turmaAlerts = db.alerts.filter((a) => a.reporterTurma === targetTurma);
+    const canSeeAlertCount = isMilca || isDt;
+    const turmaAlerts = canSeeAlertCount
+      ? db.alerts.filter((a) => a.reporterTurma === targetTurma)
+      : [];
     const activeAlertsCount = turmaAlerts.filter((a) => a.status !== 'resolvido').length;
 
     res.json({
@@ -1305,13 +1838,19 @@ async function startServer() {
     let aggregate: SchoolMoodAggregate | null = null;
     if (isStaff(user.role)) {
       const turmaFilter = typeof req.query.turma === 'string' ? req.query.turma : '';
-      const allowedUserIds = turmaFilter
-        ? new Set(db.users.filter((u) => u.turma === turmaFilter).map((u) => u.id))
-        : null;
+      const teacherAllowed = user.role === 'teacher' ? getTeacherAllowedTurmas(user) : TURMAS;
+      if (turmaFilter && user.role === 'teacher' && !teacherAllowed.includes(turmaFilter)) {
+        res.status(403).json({ error: 'Você só tem acesso às turmas em que dá aula.' });
+        return;
+      }
+      const allowedTurmaSet = new Set(turmaFilter ? [turmaFilter] : teacherAllowed);
+      const allowedUserIds = new Set(
+        db.users
+          .filter((u) => isStudentOrLeader(u.role) && allowedTurmaSet.has(u.turma))
+          .map((u) => u.id)
+      );
 
-      const scopedMoods = allowedUserIds
-        ? db.moods.filter((m) => allowedUserIds.has(m.userId))
-        : db.moods;
+      const scopedMoods = db.moods.filter((m) => allowedUserIds.has(m.userId));
 
       const byMood: Record<MoodId, number> = {
         acolhido: 0,
@@ -1417,32 +1956,48 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Smart Inclusive Team Draw Routes ---
+  // --- Smart Inclusive Team Draw Routes (Teachers ONLY, scoped to teachingTurmas) ---
   app.get('/api/draws', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'teacher') {
+      res.status(403).json({ error: 'O sorteio de grupos é exclusivo para professores.' });
+      return;
+    }
+    const allowedTurmas = getTeacherAllowedTurmas(user);
     const requestedTurma = typeof req.query.turma === 'string' ? req.query.turma : '';
-    const turmaFilter = isStudentOrLeader(req.authUser!.role)
-      ? req.authUser!.turma
-      : requestedTurma;
+    if (requestedTurma && !allowedTurmas.includes(requestedTurma)) {
+      res.status(403).json({ error: 'Você só pode sortear grupos nas turmas em que dá aula.' });
+      return;
+    }
+    const allowedSet = new Set(requestedTurma ? [requestedTurma] : allowedTurmas);
     const db = readDb();
     const draws = db.draws
-      .filter((d) => !turmaFilter || d.turma === turmaFilter)
+      .filter((d) => allowedSet.has(d.turma))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({ draws });
   });
 
   app.post('/api/draws/generate', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'teacher') {
+      res.status(403).json({ error: 'Apenas professores podem sortear grupos.' });
+      return;
+    }
+    const allowedTurmas = getTeacherAllowedTurmas(user);
     const { turma, subject, teamCount, studentIds } = req.body ?? {};
-    const requestedTurma =
+    const cleanTurma =
       typeof turma === 'string' && turma.trim().length > 0
         ? turma.trim()
-        : req.authUser!.turma || '2º A';
-    const cleanTurma = isStudentOrLeader(req.authUser!.role)
-      ? req.authUser!.turma
-      : requestedTurma;
+        : allowedTurmas[0] || user.turma || '2º A';
+
+    if (!allowedTurmas.includes(cleanTurma)) {
+      res.status(403).json({ error: 'Você só pode sortear grupos nas turmas em que dá aula.' });
+      return;
+    }
     const cleanSubject =
       typeof subject === 'string' && subject.trim().length > 0
         ? subject.trim().slice(0, 60)
-        : 'Português';
+        : user.subjectSpecialty || 'Trabalho em grupo';
 
     const db = readDb();
     let pool = db.users
@@ -1457,7 +2012,7 @@ async function startServer() {
     if (pool.length < 2) {
       res.status(400).json({
         error:
-          'É necessário ter pelo menos 2 estudantes selecionados nesta turma para sortear equipes.',
+          'É necessário ter pelo menos 2 estudantes selecionados nesta turma para sortear grupos.',
       });
       return;
     }
@@ -1475,18 +2030,18 @@ async function startServer() {
       teamCount: safeCount,
       subject: cleanSubject,
       turma: cleanTurma,
-      createdById: req.authUser!.id,
-      createdByName: req.authUser!.name,
+      createdById: user.id,
+      createdByName: user.name,
     });
 
     res.json({ draw: generated });
   });
 
   app.post('/api/draws', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (!isStaff(req.authUser!.role)) {
+    const user = req.authUser!;
+    if (user.role !== 'teacher') {
       res.status(403).json({
-        error:
-          'Somente professores ou gestão podem salvar oficialmente um sorteio no histórico da turma.',
+        error: 'Apenas professores podem salvar sorteios.',
       });
       return;
     }
@@ -1495,13 +2050,18 @@ async function startServer() {
       res.status(400).json({ error: 'Sorteio inválido.' });
       return;
     }
+    const allowedTurmas = getTeacherAllowedTurmas(user);
+    if (typeof draw.turma === 'string' && !allowedTurmas.includes(draw.turma)) {
+      res.status(403).json({ error: 'Você só pode salvar sorteios das suas turmas.' });
+      return;
+    }
 
     const db = readDb();
     const record = {
       ...draw,
       id: `draw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      createdById: req.authUser!.id,
-      createdByName: req.authUser!.name,
+      createdById: user.id,
+      createdByName: user.name,
       createdAt: new Date().toISOString(),
     };
     db.draws.unshift(record);
@@ -1509,26 +2069,32 @@ async function startServer() {
     res.status(201).json({ draw: record });
   });
 
-  // --- Alerta Vermelho Routes (Privacy-Preserving & Direct to Milka) ---
+  // --- Alerta Vermelho Routes (Exclusivo para Coordenadora Milca Verônica) ---
   app.get('/api/alerts/summary', requireAuth, (req: AuthenticatedRequest, res) => {
     if (!isStaff(req.authUser!.role)) {
-      res.status(403).json({ error: 'Acesso restrito a professores e gestão.' });
+      res.status(403).json({ error: 'Acesso restrito.' });
       return;
     }
     const db = readDb();
     const user = req.authUser!;
+    const isMilca = isSupportCoordinatorUser(user, db.supportConfig.supportEmail);
     const turmaSummaries = buildTurmaAlertSummaries(db);
-    const myDtTurma = user.dtTurma || (TURMAS.includes(user.turma) ? user.turma : null);
+    const totalActive = isMilca
+      ? db.alerts.filter((a) => a.status !== 'resolvido').length
+      : 0;
+    const myDtTurma = user.role === 'teacher' && user.dtTurma ? user.dtTurma : null;
     const myDtSummary = myDtTurma
       ? turmaSummaries.find((t) => t.turma === myDtTurma) || null
       : null;
 
     res.json({
-      turmaSummaries,
+      totalActive,
+      turmaSummaries: isMilca ? turmaSummaries : myDtSummary ? [myDtSummary] : [],
       myDtTurma,
       myDtActiveCount: myDtSummary?.activeCount ?? 0,
       myDtTotalCount: myDtSummary?.totalCount ?? 0,
       supportName: db.supportConfig.supportName,
+      isSupportCoordinator: isMilca,
     });
   });
 
@@ -1544,27 +2110,28 @@ async function startServer() {
       return;
     }
 
-    if (user.role === 'teacher') {
-      // Professores e Diretores de Turma NÃO recebem nomes nem textos individuais — apenas o aviso da quantidade por turma
-      const turmaSummaries = buildTurmaAlertSummaries(db);
+    // SOMENTE a Coordenadora Milca Verônica (Rede de Apoio) visualiza os desabafos
+    if (isSupportCoordinatorUser(user, db.supportConfig.supportEmail)) {
+      const all = [...db.alerts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       res.json({
-        alerts: [],
-        turmaSummaries,
-        supportName: db.supportConfig.supportName,
+        alerts: all,
+        supportConfig: db.supportConfig,
+        turmaSummaries: buildTurmaAlertSummaries(db),
+        isSupportCoordinator: true,
       });
       return;
     }
 
-    // Gestão / Rede de Apoio (Milka) visualiza todos os alertas completos
-    const all = [...db.alerts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    res.json({
-      alerts: all,
-      supportConfig: db.supportConfig,
-      turmaSummaries: buildTurmaAlertSummaries(db),
+    res.status(403).json({
+      error: 'Acesso exclusivo da Coordenadora Milca Verônica (Rede de Apoio).',
     });
   });
 
   app.post('/api/alerts', requireAuth, async (req: AuthenticatedRequest, res) => {
+    if (req.authUser!.role !== 'student') {
+      res.status(403).json({ error: 'Apenas estudantes podem enviar Alerta Vermelho.' });
+      return;
+    }
     const { category, location, incidentDate, description } = req.body ?? {};
     if (typeof category !== 'string' || !VALID_ALERT_CATEGORIES.has(category as AlertCategory)) {
       res.status(400).json({ error: 'Selecione o tipo de situação ocorrida.' });
@@ -1641,14 +2208,14 @@ async function startServer() {
   });
 
   app.patch('/api/alerts/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser!.role !== 'management') {
+    const db = readDb();
+    if (!isSupportCoordinatorUser(req.authUser!, db.supportConfig.supportEmail)) {
       res.status(403).json({
-        error: 'Apenas a Rede de Apoio Escolar e a Gestão podem responder aos alertas.',
+        error: 'Apenas a Coordenadora Milca Verônica (Rede de Apoio) pode responder aos alertas.',
       });
       return;
     }
     const { status, managementNote } = req.body ?? {};
-    const db = readDb();
     const alert = db.alerts.find((a) => a.id === req.params.id);
     if (!alert) {
       res.status(404).json({ error: 'Relato não encontrado.' });

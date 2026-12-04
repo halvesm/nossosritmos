@@ -12,7 +12,6 @@ import { RedAlertTab } from './components/RedAlertTab.tsx';
 import { SkillsRosterTab } from './components/SkillsRosterTab.tsx';
 import { SupportDirectoryTab } from './components/SupportDirectoryTab.tsx';
 import { TeacherHomeTab } from './components/TeacherHomeTab.tsx';
-import { TeacherMyDayTab } from './components/TeacherMyDayTab.tsx';
 import { TeamDrawTab } from './components/TeamDrawTab.tsx';
 import {
   type AppTab,
@@ -24,9 +23,9 @@ import { apiRequest, getStoredToken, setStoredToken } from './lib/api.ts';
 import { signOutGoogleAccount } from './lib/firebaseAuth.ts';
 import type { UserProfile } from './types.ts';
 
-function defaultTabForRole(role: UserProfile['role']): AppTab {
-  if (role === 'teacher') return 'inicio';
-  if (role === 'management') return 'alerta';
+function defaultTabForUser(user: UserProfile): AppTab {
+  if (user.role === 'teacher') return 'inicio';
+  if (user.role === 'management') return user.isSupportCoordinator ? 'alerta' : 'inicio';
   return 'ritmo';
 }
 
@@ -47,10 +46,12 @@ export default function App() {
       myDtActiveCount: number;
     }>('/api/alerts/summary')
       .then((res) => {
-        if (currentUser.role === 'management') {
+        if (currentUser.isSupportCoordinator) {
           setAlertBadgeCount(res.totalActive || 0);
-        } else {
+        } else if (currentUser.role === 'teacher' && currentUser.dtTurma) {
           setAlertBadgeCount(res.myDtActiveCount || 0);
+        } else {
+          setAlertBadgeCount(0);
         }
       })
       .catch(() => {});
@@ -65,7 +66,7 @@ export default function App() {
     apiRequest<{ user: UserProfile }>('/api/auth/me')
       .then((res) => {
         setUser(res.user);
-        setActiveTab(defaultTabForRole(res.user.role));
+        setActiveTab(defaultTabForUser(res.user));
         refreshAlertBadge(res.user);
       })
       .catch(() => {
@@ -88,13 +89,16 @@ export default function App() {
 
   const handleAuthenticated = (loggedInUser: UserProfile) => {
     setUser(loggedInUser);
-    setActiveTab(defaultTabForRole(loggedInUser.role));
+    setActiveTab(defaultTabForUser(loggedInUser));
     refreshAlertBadge(loggedInUser);
   };
 
   const handleUserUpdated = (updated: UserProfile) => {
     setUser(updated);
     refreshAlertBadge(updated);
+    if (activeTab === 'diretor-turma' && !updated.dtTurma) {
+      setActiveTab('inicio');
+    }
   };
 
   const handleLogout = () => {
@@ -108,9 +112,7 @@ export default function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F6EFEA] text-[#2B141A]">
         <div className="text-center">
-          <p className="font-display text-3xl font-bold text-[#6B1D2F]">
-            Nossos Ritmos
-          </p>
+          <p className="font-display text-3xl font-bold text-[#6B1D2F]">Nossos Ritmos</p>
           <p className="mt-1 text-xs text-[#6E5057]">EEEP Adriano Nobre · Itapajé</p>
         </div>
       </div>
@@ -141,34 +143,41 @@ export default function App() {
         />
 
         <main className="min-w-0 flex-1">
-          {activeTab === 'inicio' && (
-            <TeacherHomeTab user={user} onNavigate={setActiveTab} />
+          {activeTab === 'inicio' && user.role !== 'student' && (
+            <TeacherHomeTab user={user} />
           )}
-          {activeTab === 'meu-dia' && <TeacherMyDayTab user={user} />}
-          {activeTab === 'diretor-turma' && (
+          {activeTab === 'diretor-turma' && user.role === 'teacher' && user.dtTurma && (
             <ClassDirectorTab user={user} onUserUpdated={handleUserUpdated} />
           )}
           {activeTab === 'perfil' && (
             <ProfileTab user={user} onUserUpdated={handleUserUpdated} />
           )}
           {activeTab === 'ritmo' && <MoodCalendarTab user={user} />}
-          {activeTab === 'habilidades' && (
-            <SkillsRosterTab
-              user={user}
-              onUserUpdated={handleUserUpdated}
-              mode={user.role === 'student' ? 'my-skills' : 'staff-full'}
-            />
-          )}
-          {activeTab === 'minha-turma' && (
+          {activeTab === 'habilidades' &&
+            (user.role === 'student' || user.role === 'management') && (
+              <SkillsRosterTab
+                user={user}
+                onUserUpdated={handleUserUpdated}
+                mode={user.role === 'student' ? 'my-skills' : 'staff-full'}
+              />
+            )}
+          {activeTab === 'minha-turma' && user.role === 'student' && (
             <SkillsRosterTab
               user={user}
               onUserUpdated={handleUserUpdated}
               mode="classmates"
             />
           )}
-          {activeTab === 'sorteio' && <TeamDrawTab user={user} />}
-          {activeTab === 'alerta' && <RedAlertTab user={user} />}
-          {activeTab === 'rede-apoio' && <SupportDirectoryTab user={user} />}
+          {activeTab === 'sorteio' && user.role === 'teacher' && (
+            <TeamDrawTab user={user} />
+          )}
+          {activeTab === 'alerta' &&
+            (user.role === 'student' || Boolean(user.isSupportCoordinator)) && (
+              <RedAlertTab user={user} />
+            )}
+          {activeTab === 'rede-apoio' && user.role === 'student' && (
+            <SupportDirectoryTab user={user} onOpenAlert={() => setActiveTab('alerta')} />
+          )}
         </main>
       </div>
 
@@ -178,7 +187,6 @@ export default function App() {
             <strong className="font-semibold text-[#6B1D2F]">Nossos Ritmos</strong> ·
             EEEP Adriano Nobre · Itapajé — CE
           </span>
-          <span>Vozes que se cruzam, pontes que se constroem.</span>
         </div>
       </footer>
 

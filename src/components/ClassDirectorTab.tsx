@@ -1,20 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
-  Lock,
-  Megaphone,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Search,
   Send,
+  ShieldAlert,
   Trash2,
   UserCheck,
   Users,
 } from 'lucide-react';
-import { MOODS, TURMAS } from '../constants/schoolData.ts';
+import { getEnrolledStudentsByTurma } from '../constants/enrolledStudents2026.ts';
+import {
+  COLLABORATION_PREFERENCES,
+  MOODS,
+  SKILL_MAP,
+  SKILLS,
+} from '../constants/schoolData.ts';
 import { apiRequest } from '../lib/api.ts';
 import type {
+  CollaborationPreference,
   DirectorNotice,
+  EnrolledRosterStatusItem,
   MoodId,
-  MoodSticker as MoodStickerType,
+  NoticeAudience,
+  SkillId,
+  StudentRosterItem,
   TurmaDailyMoodSummary,
+  TurmaTeacherItem,
   UserProfile,
 } from '../types.ts';
 import { MoodSticker } from './MoodSticker.tsx';
@@ -24,23 +38,35 @@ interface ClassDirectorTabProps {
   onUserUpdated: (user: UserProfile) => void;
 }
 
-export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps) {
-  const [subTab, setSubTab] = useState<'summary' | 'notices'>('summary');
-  const [dtTurma, setDtTurma] = useState<string>(
-    user.dtTurma && TURMAS.includes(user.dtTurma) ? user.dtTurma : '2º A'
+const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const MONTH_NAMES = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+];
+
+function formatReadablePtBr(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  return `${d} de ${MONTH_NAMES[m - 1]} de ${y}`;
+}
+
+export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
+  const dtTurma = user.dtTurma || '2º A';
+  const [subTab, setSubTab] = useState<'overview' | 'turma-summary' | 'calendar' | 'notices'>(
+    'overview'
   );
-  const [savingTurma, setSavingTurma] = useState(false);
-  const [turmaSavedMsg, setTurmaSavedMsg] = useState<string | null>(null);
 
-  // Notice form
-  const [kind, setKind] = useState<'aviso' | 'recado'>('aviso');
-  const [title, setTitle] = useState('');
-  const [message, setMessage] = useState('');
-  const [posting, setPosting] = useState(false);
-  const [postFeedback, setPostFeedback] = useState<string | null>(null);
-  const [postError, setPostError] = useState<string | null>(null);
-
-  // Data for selected DT Turma
+  // Summary data
   const [notices, setNotices] = useState<DirectorNotice[]>([]);
   const [dailySummaries, setDailySummaries] = useState<TurmaDailyMoodSummary[]>([]);
   const [overallByMood, setOverallByMood] = useState<Record<MoodId, number>>({
@@ -54,31 +80,54 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
     sobrecarregado: 0,
   });
   const [totalEntries, setTotalEntries] = useState<number>(0);
-  const [stickers, setStickers] = useState<MoodStickerType[]>([]);
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [courseName, setCourseName] = useState<string>('');
   const [enrolledCount, setEnrolledCount] = useState<number>(0);
   const [studentCount, setStudentCount] = useState<number>(0);
   const [leaderName, setLeaderName] = useState<string | null>(null);
   const [activeAlertsCount, setActiveAlertsCount] = useState<number>(0);
-  const [selectedDayFilter, setSelectedDayFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
 
-  const stickerMap = useMemo(() => {
-    const map: Partial<Record<MoodId, MoodStickerType>> = {};
-    for (const s of stickers) {
-      map[s.moodId] = s;
-    }
-    return map;
-  }, [stickers]);
+  // Full turma access (students + official roster + add student)
+  const [students, setStudents] = useState<StudentRosterItem[]>([]);
+  const [officialRoster, setOfficialRoster] = useState<EnrolledRosterStatusItem[]>([]);
+  const [rosterView, setRosterView] = useState<'registered' | 'official' | 'add'>('registered');
+  const [studentSearch, setStudentSearch] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newPref, setNewPref] = useState<CollaborationPreference>('equilibrado');
+  const [newSkills, setNewSkills] = useState<SkillId[]>(['roteiro']);
+  const [addingStudent, setAddingStudent] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [addSuccess, setAddSuccess] = useState<string | null>(null);
 
-  const loadDirectorData = async (targetTurma: string, targetMonth = monthFilter) => {
+  // Calendar state for "Resumo" tab
+  const today = useMemo(() => new Date(), []);
+  const [calYear, setCalYear] = useState(today.getFullYear());
+  const [calMonth, setCalMonth] = useState(today.getMonth());
+  const [selectedCalDate, setSelectedCalDate] = useState<string>('');
+
+  // Targeted notifications state for "Avisos do DT" tab
+  const [turmaTeachers, setTurmaTeachers] = useState<TurmaTeacherItem[]>([]);
+  const [recipientStudents, setRecipientStudents] = useState<
+    { id: string; name: string; email: string; isLeader: boolean }[]
+  >([]);
+  const [targetAudience, setTargetAudience] = useState<NoticeAudience>('students');
+  const [useSpecificRecipients, setUseSpecificRecipients] = useState(false);
+  const [selectedRecipientIds, setSelectedRecipientIds] = useState<string[]>([]);
+  const [kind, setKind] = useState<'aviso' | 'recado'>('aviso');
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
+  const [posting, setPosting] = useState(false);
+  const [postFeedback, setPostFeedback] = useState<string | null>(null);
+  const [postError, setPostError] = useState<string | null>(null);
+
+  const loadDirectorData = async (targetMonth = monthFilter) => {
     setLoading(true);
     try {
       const monthQs = targetMonth ? `&month=${encodeURIComponent(targetMonth)}` : '';
-      const [noticesRes, summaryRes, stickersRes] = await Promise.all([
+      const [noticesRes, summaryRes, studentsRes, rosterRes, recipientsRes] = await Promise.all([
         apiRequest<{ notices: DirectorNotice[] }>(
-          `/api/director-notices?turma=${encodeURIComponent(targetTurma)}&scope=dt`
+          `/api/director-notices?turma=${encodeURIComponent(dtTurma)}&scope=dt&authored=true`
         ),
         apiRequest<{
           turma: string;
@@ -90,10 +139,19 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
           overallByMood: Record<MoodId, number>;
           dailySummaries: TurmaDailyMoodSummary[];
           activeAlertsCount: number;
-        }>(`/api/director/summary?turma=${encodeURIComponent(targetTurma)}${monthQs}`),
-        apiRequest<{ stickers: MoodStickerType[] }>('/api/stickers'),
+        }>(`/api/director/summary?turma=${encodeURIComponent(dtTurma)}${monthQs}`),
+        apiRequest<{ students: StudentRosterItem[] }>(
+          `/api/students?turma=${encodeURIComponent(dtTurma)}`
+        ),
+        apiRequest<{ roster: EnrolledRosterStatusItem[] }>(
+          `/api/enrollment/roster?turma=${encodeURIComponent(dtTurma)}`
+        ),
+        apiRequest<{
+          students: { id: string; name: string; email: string; isLeader: boolean }[];
+          teachers: TurmaTeacherItem[];
+        }>(`/api/director/recipients?turma=${encodeURIComponent(dtTurma)}`),
       ]);
-      setNotices(noticesRes.notices.filter((n) => n.turma === targetTurma));
+      setNotices(noticesRes.notices.filter((n) => n.turma === dtTurma));
       setDailySummaries(summaryRes.dailySummaries);
       setOverallByMood(summaryRes.overallByMood);
       setTotalEntries(summaryRes.totalEntries || 0);
@@ -102,21 +160,49 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
       setStudentCount(summaryRes.studentCount);
       setLeaderName(summaryRes.leaderName);
       setActiveAlertsCount(summaryRes.activeAlertsCount || 0);
-      setStickers(stickersRes.stickers);
+      setStudents(studentsRes.students);
+      setOfficialRoster(rosterRes.roster);
+      setRecipientStudents(recipientsRes.students);
+      setTurmaTeachers(recipientsRes.teachers);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadDirectorData(dtTurma, monthFilter);
+    loadDirectorData(monthFilter);
   }, [dtTurma, monthFilter]);
+
+  const dailyByDate = useMemo(() => {
+    const map = new Map<string, TurmaDailyMoodSummary>();
+    for (const d of dailySummaries) {
+      map.set(d.date, d);
+    }
+    return map;
+  }, [dailySummaries]);
+
+  const calendarCells = useMemo(() => {
+    const firstDay = new Date(calYear, calMonth, 1);
+    const startWeekday = firstDay.getDay();
+    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+    const cells: { day: number | null; ymd: string | null }[] = [];
+    for (let i = 0; i < startWeekday; i++) {
+      cells.push({ day: null, ymd: null });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const mStr = String(calMonth + 1).padStart(2, '0');
+      const dStr = String(d).padStart(2, '0');
+      cells.push({ day: d, ymd: `${calYear}-${mStr}-${dStr}` });
+    }
+    return cells;
+  }, [calYear, calMonth]);
+
+  const selectedDaySummary = selectedCalDate ? dailyByDate.get(selectedCalDate) || null : null;
 
   const ringSegments = useMemo(() => {
     const radius = 38;
     const circumference = 2 * Math.PI * radius;
     if (totalEntries === 0) return [];
-
     let offset = 0;
     return MOODS.map((m) => {
       const count = overallByMood[m.id] ?? 0;
@@ -134,49 +220,81 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
     }).filter((s) => s.count > 0);
   }, [overallByMood, totalEntries]);
 
-  const handleSaveDtTurma = async (newTurma: string) => {
-    setDtTurma(newTurma);
-    setSavingTurma(true);
-    setTurmaSavedMsg(null);
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter((s) => s.name.toLowerCase().includes(q));
+  }, [students, studentSearch]);
+
+  const filteredOfficial = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return officialRoster;
+    return officialRoster.filter((s) => s.name.toLowerCase().includes(q));
+  }, [officialRoster, studentSearch]);
+
+  const handleAddStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    setAddingStudent(true);
+    setAddError(null);
+    setAddSuccess(null);
     try {
-      const res = await apiRequest<{ user: UserProfile }>('/api/profile', {
-        method: 'PUT',
-        body: JSON.stringify({ dtTurma: newTurma }),
+      await apiRequest('/api/students', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newName,
+          turma: dtTurma,
+          skills: newSkills,
+          preference: newPref,
+        }),
       });
-      onUserUpdated(res.user);
-      setTurmaSavedMsg(`Turma de Diretor(a) definida para ${newTurma}.`);
+      setAddSuccess(`${newName.trim()} incluído(a) no ${dtTurma}.`);
+      setNewName('');
+      setNewSkills(['roteiro']);
+      setRosterView('registered');
+      loadDirectorData(monthFilter);
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : 'Erro ao incluir estudante.');
     } finally {
-      setSavingTurma(false);
+      setAddingStudent(false);
     }
+  };
+
+  const toggleRecipient = (id: string) => {
+    setSelectedRecipientIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
   };
 
   const handlePostNotice = async (e: React.FormEvent) => {
     e.preventDefault();
     setPostError(null);
     setPostFeedback(null);
+    if (useSpecificRecipients && selectedRecipientIds.length === 0) {
+      setPostError('Selecione ao menos um destinatário.');
+      return;
+    }
     setPosting(true);
     try {
-      const res = await apiRequest<{ notice: DirectorNotice }>(
-        '/api/director-notices',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            turma: dtTurma,
-            scope: 'dt',
-            kind,
-            title,
-            message,
-          }),
-        }
-      );
+      const res = await apiRequest<{ notice: DirectorNotice }>('/api/director-notices', {
+        method: 'POST',
+        body: JSON.stringify({
+          turma: dtTurma,
+          scope: 'dt',
+          targetAudience,
+          recipientIds: useSpecificRecipients ? selectedRecipientIds : undefined,
+          kind,
+          title,
+          message,
+        }),
+      });
       setNotices((prev) => [res.notice, ...prev]);
       setTitle('');
       setMessage('');
-      setPostFeedback(`Publicado no sininho dos estudantes do ${dtTurma}.`);
+      setSelectedRecipientIds([]);
+      setPostFeedback('Notificação enviada.');
     } catch (err) {
-      setPostError(
-        err instanceof Error ? err.message : 'Erro ao publicar aviso.'
-      );
+      setPostError(err instanceof Error ? err.message : 'Erro ao enviar notificação.');
     } finally {
       setPosting(false);
     }
@@ -189,145 +307,72 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
     setNotices((prev) => prev.filter((n) => n.id !== id));
   };
 
-  const visibleSummaries = selectedDayFilter
-    ? dailySummaries.filter((d) => d.date === selectedDayFilter)
-    : dailySummaries;
+  const audienceBadge = (n: DirectorNotice) => {
+    if (n.recipientNames && n.recipientNames.length > 0) {
+      return `Para: ${n.recipientNames.slice(0, 2).join(', ')}${
+        n.recipientNames.length > 2 ? ` +${n.recipientNames.length - 2}` : ''
+      }`;
+    }
+    if (n.targetAudience === 'teachers') return 'Para: Professores';
+    if (n.targetAudience === 'both') return 'Para: Estudantes e Professores';
+    return 'Para: Estudantes';
+  };
 
   return (
     <div className="space-y-6">
-      {/* Header & DT Turma Selector */}
-      <div className="flex flex-col justify-between gap-4 border-b border-[#E8D8D3] pb-5 lg:flex-row lg:items-end">
-        <div>
-          <p className="text-xs font-semibold text-[#6B1D2F]">
-            Diretoria de Turma · {courseName || 'EEEP Adriano Nobre'}
-          </p>
-          <h1 className="font-display mt-1 text-2xl font-bold text-[#2B141A] sm:text-3xl">
-            Diretor de Turma — {dtTurma}
-          </h1>
-          <p className="mt-1 max-w-2xl text-sm text-[#6E5057]">
-            Acompanhe o resumo anônimo de bem-estar e envie avisos diretos para o sininho da sua turma.
-          </p>
-        </div>
-
-        <div className="flex flex-col items-start gap-1.5 sm:items-end">
-          <label
-            htmlFor="dt-turma-select"
-            className="text-xs font-semibold text-[#5A343E]"
-          >
-            Turma de Diretoria (DT)
-          </label>
-          <div className="flex items-center gap-2">
-            <select
-              id="dt-turma-select"
-              disabled={savingTurma}
-              value={dtTurma}
-              onChange={(e) => handleSaveDtTurma(e.target.value)}
-              className="rounded-xl border border-[#6B1D2F] bg-white px-3.5 py-2 text-sm font-bold text-[#6B1D2F] focus:outline-none"
-            >
-              {TURMAS.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-            {turmaSavedMsg && (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B1D2F]">
-                <Check className="h-3.5 w-3.5" />
-                Salvo
-              </span>
-            )}
-          </div>
-        </div>
+      {/* Header */}
+      <div className="border-b border-[#E8D8D3] pb-4">
+        <p className="text-xs font-semibold text-[#6B1D2F]">{courseName || 'Diretoria de Turma'}</p>
+        <h1 className="font-display mt-0.5 text-2xl font-bold text-[#2B141A] sm:text-3xl">
+          Turma DT — {dtTurma}
+        </h1>
       </div>
 
-      {/* Sub-tabs: Resumo da Turma | Avisos do DT */}
+      {/* 4 Top Tabs: Visão Geral | Resumo da Turma | Resumo | Avisos do DT */}
       <div
         role="tablist"
-        aria-label="Menus do Diretor de Turma"
-        className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E8D8D3] bg-white p-1.5"
+        aria-label="Menus da Turma DT"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E8D8D3] bg-white p-1.5 sm:grid-cols-4"
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'summary'}
-          onClick={() => setSubTab('summary')}
-          className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-            subTab === 'summary'
-              ? 'bg-[#6B1D2F] text-white'
-              : 'text-[#5A343E] hover:bg-[#FBF3F4] hover:text-[#6B1D2F]'
-          }`}
-        >
-          <span>Resumo da Turma</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'notices'}
-          onClick={() => setSubTab('notices')}
-          className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-            subTab === 'notices'
-              ? 'bg-[#6B1D2F] text-white'
-              : 'text-[#5A343E] hover:bg-[#FBF3F4] hover:text-[#6B1D2F]'
-          }`}
-        >
-          <span>Avisos do DT ({notices.length})</span>
-        </button>
-      </div>
-
-      {subTab === 'summary' ? (
-        <div className="space-y-6">
-          {/* Anonymous Red Alert Count Notification for the DT */}
-          <div
-            className={`rounded-2xl border p-4 sm:p-5 ${
-              activeAlertsCount > 0
-                ? 'border-[#E6B3BA] bg-[#FDF2F4]'
-                : 'border-[#E8D8D3] bg-white'
+        {(
+          [
+            { id: 'overview', label: 'Visão Geral' },
+            { id: 'turma-summary', label: 'Resumo da Turma' },
+            { id: 'calendar', label: 'Resumo' },
+            { id: 'notices', label: `Avisos do DT (${notices.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={subTab === tab.id}
+            onClick={() => setSubTab(tab.id)}
+            className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subTab === tab.id
+                ? 'bg-[#6B1D2F] text-white'
+                : 'text-[#5A343E] hover:bg-[#FBF3F4] hover:text-[#6B1D2F]'
             }`}
           >
-            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-              <div>
-                <p
-                  className={`text-xs font-semibold ${
-                    activeAlertsCount > 0 ? 'text-[#9B1C1C]' : 'text-[#6E5057]'
-                  }`}
-                >
-                  Notificação de Alerta Vermelho · {dtTurma}
-                </p>
-                <p className="mt-0.5 text-sm font-bold text-[#2B141A]">
-                  {activeAlertsCount > 0
-                    ? `A sua turma tem ${activeAlertsCount} alerta${activeAlertsCount === 1 ? '' : 's'} vermelho${activeAlertsCount === 1 ? '' : 's'} registrado${activeAlertsCount === 1 ? '' : 's'}.`
-                    : `A sua turma não possui alertas vermelhos pendentes no momento.`}
-                </p>
-                <p className="mt-1 text-xs text-[#5A343E]">
-                  {activeAlertsCount > 0
-                    ? 'Os relatos completos são recebidos apenas pela Rede de Apoio Escolar. Procure a equipe de acolhimento para saber como ajudar o estudante.'
-                    : 'Se algum estudante registrar um alerta, você será avisado apenas da quantidade da turma para articular apoio com a equipe escolar.'}
-                </p>
-              </div>
-              <span
-                className={`tabular-nums shrink-0 rounded-xl border px-3.5 py-2 text-center font-mono text-sm font-bold ${
-                  activeAlertsCount > 0
-                    ? 'border-[#E6B3BA] bg-white text-[#9B1C1C]'
-                    : 'border-[#E8D8D3] bg-[#FBF8F6] text-[#6E5057]'
-                }`}
-              >
-                {activeAlertsCount} {activeAlertsCount === 1 ? 'alerta' : 'alertas'}
-              </span>
-            </div>
-          </div>
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-          {/* Turma Key Info Strip */}
+      {/* TAB 1: VISÃO GERAL (KPIs + Full Turma Roster) */}
+      {subTab === 'overview' && (
+        <div className="space-y-5">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="rounded-2xl border border-[#E8D8D3] bg-white p-4">
               <div className="flex items-center gap-2 text-xs font-medium text-[#6E5057]">
                 <Users className="h-4 w-4 text-[#6B1D2F]" />
-                <span>Estudantes cadastrados no {dtTurma}</span>
+                <span>Estudantes</span>
               </div>
               <p className="font-display tabular-nums mt-1 text-2xl font-bold text-[#2B141A]">
                 {studentCount}
                 {enrolledCount > 0 && (
-                  <span className="ml-1.5 font-sans text-xs font-medium text-[#6E5057]">
-                    / {enrolledCount} matriculados
+                  <span className="ml-1 font-sans text-xs font-medium text-[#6E5057]">
+                    / {enrolledCount}
                   </span>
                 )}
               </p>
@@ -336,330 +381,612 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
             <div className="rounded-2xl border border-[#E8D8D3] bg-white p-4">
               <div className="flex items-center gap-2 text-xs font-medium text-[#6E5057]">
                 <UserCheck className="h-4 w-4 text-[#6B1D2F]" />
-                <span>Líder de Turma</span>
+                <span>Líder</span>
               </div>
               <p className="font-display mt-1 truncate text-lg font-bold text-[#2B141A]">
-                {leaderName || 'Ainda não cadastrado'}
+                {leaderName || 'Pendente'}
               </p>
             </div>
 
-            <div className="rounded-2xl border border-[#E8D8D3] bg-white p-4">
+            <div
+              className={`rounded-2xl border p-4 ${
+                activeAlertsCount > 0
+                  ? 'border-[#E6B3BA] bg-[#FDF2F4]'
+                  : 'border-[#E8D8D3] bg-white'
+              }`}
+            >
               <div className="flex items-center gap-2 text-xs font-medium text-[#6E5057]">
-                <Megaphone className="h-4 w-4 text-[#6B1D2F]" />
-                <span>Avisos publicados</span>
+                <ShieldAlert
+                  className={`h-4 w-4 ${activeAlertsCount > 0 ? 'text-[#9B1C1C]' : 'text-[#6B1D2F]'}`}
+                />
+                <span>Alertas ativos (sigilosos)</span>
               </div>
-              <p className="font-display tabular-nums mt-1 text-2xl font-bold text-[#2B141A]">
-                {notices.length}
+              <p
+                className={`font-display tabular-nums mt-1 text-2xl font-bold ${
+                  activeAlertsCount > 0 ? 'text-[#9B1C1C]' : 'text-[#2B141A]'
+                }`}
+              >
+                {activeAlertsCount}
               </p>
             </div>
           </div>
 
-          {/* Overall Clue-style Circular Ring Summary ("Bolinha Geral da Turma") */}
-          <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6">
+          <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5">
             <div className="flex flex-col justify-between gap-3 border-b border-[#F3E9E5] pb-4 sm:flex-row sm:items-center">
-              <div>
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6B1D2F]">
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>Visão Geral Anônima do Ritmo da Turma</span>
-                </div>
-                <h2 className="font-display mt-1 text-lg font-bold text-[#2B141A]">
-                  Panorama emocional geral — {dtTurma}
-                </h2>
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'registered', label: `Cadastrados (${students.length})` },
+                    { id: 'official', label: `Matrícula 2026 (${officialRoster.length})` },
+                    { id: 'add', label: '+ Incluir' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setRosterView(t.id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      rosterView === t.id
+                        ? 'bg-[#FBF3F4] text-[#6B1D2F]'
+                        : 'text-[#6E5057] hover:text-[#2B141A]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="month"
-                  aria-label="Filtrar resumo geral por mês"
-                  value={monthFilter}
-                  onChange={(e) => setMonthFilter(e.target.value)}
-                  className="tabular-nums rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3 py-1.5 text-xs font-semibold text-[#2B141A] focus:border-[#6B1D2F] focus:outline-none"
-                />
-                {monthFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setMonthFilter('')}
-                    className="text-xs font-semibold text-[#6B1D2F] hover:underline"
-                  >
-                    Ver tudo
-                  </button>
-                )}
-              </div>
+              {rosterView !== 'add' && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#6E5057]" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Buscar aluno..."
+                    className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] py-1.5 pr-3 pl-8 text-xs text-[#2B141A] focus:border-[#6B1D2F] focus:bg-white focus:outline-none sm:w-52"
+                  />
+                </div>
+              )}
             </div>
 
-            <div className="mt-5 flex flex-col items-center gap-6 sm:flex-row">
-              <div className="relative flex h-32 w-32 shrink-0 items-center justify-center">
-                <svg viewBox="0 0 100 100" className="h-32 w-32 -rotate-90">
+            {addSuccess && (
+              <p className="mt-3 rounded-xl border border-[#A7CFC0] bg-[#F2F8F5] px-3 py-2 text-xs font-semibold text-[#1F4A3A]">
+                {addSuccess}
+              </p>
+            )}
+
+            {rosterView === 'add' ? (
+              <form onSubmit={handleAddStudent} className="mt-4 space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <input
+                      type="text"
+                      required
+                      list="dt-enrolled-list"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      placeholder="Nome completo (matrícula 2026)"
+                      className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3 py-2 text-sm text-[#2B141A] focus:border-[#6B1D2F] focus:bg-white focus:outline-none"
+                    />
+                    <datalist id="dt-enrolled-list">
+                      {getEnrolledStudentsByTurma(dtTurma).map((st) => (
+                        <option key={`${st.turma}-${st.number}`} value={st.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <select
+                    value={newPref}
+                    onChange={(e) => setNewPref(e.target.value as CollaborationPreference)}
+                    className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3 py-2 text-sm text-[#2B141A]"
+                  >
+                    {COLLABORATION_PREFERENCES.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {SKILLS.map((skill) => {
+                    const active = newSkills.includes(skill.id);
+                    return (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        onClick={() =>
+                          setNewSkills((prev) =>
+                            prev.includes(skill.id)
+                              ? prev.filter((s) => s !== skill.id)
+                              : [...prev, skill.id]
+                          )
+                        }
+                        className={`flex items-center justify-between rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
+                          active
+                            ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#521523]'
+                            : 'border-[#E8D8D3] bg-white text-[#6E5057]'
+                        }`}
+                      >
+                        <span className="truncate">{skill.shortLabel}</span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6B1D2F]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {addError && (
+                  <p className="rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] px-3 py-2 text-xs text-[#8B1E2B]">
+                    {addError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={addingStudent}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#6B1D2F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#521523]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{addingStudent ? 'Salvando...' : 'Incluir na turma'}</span>
+                </button>
+              </form>
+            ) : rosterView === 'registered' ? (
+              filteredStudents.length === 0 ? (
+                <p className="py-8 text-center text-xs text-[#6E5057]">
+                  Nenhum estudante cadastrado.
+                </p>
+              ) : (
+                <div className="mt-3 divide-y divide-[#F3E9E5]">
+                  {filteredStudents.map((st) => (
+                    <div
+                      key={st.id}
+                      className="flex flex-col justify-between gap-1 py-3 sm:flex-row sm:items-center"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-sm font-semibold text-[#2B141A]">{st.name}</span>
+                        {st.isLeader && (
+                          <span className="ml-2 text-xs font-semibold text-[#6B1D2F]">Líder</span>
+                        )}
+                      </div>
+                      <span className="text-xs text-[#6B1D2F] sm:text-right">
+                        {[
+                          ...st.skills.map((s) => SKILL_MAP[s]?.shortLabel || s),
+                          ...(st.customSkills || []),
+                        ].join(' · ') || '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : (
+              <div className="mt-3 divide-y divide-[#F3E9E5]">
+                {filteredOfficial.map((item) => (
+                  <div
+                    key={`${item.turma}-${item.number}`}
+                    className="flex items-center justify-between py-2.5 text-xs"
+                  >
+                    <span className="text-[#2B141A]">
+                      <span className="mr-2 tabular-nums text-[#9D7F85]">
+                        {String(item.number).padStart(2, '0')}
+                      </span>
+                      <span className="font-medium">{item.name}</span>
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        item.registered ? 'text-[#1F4A3A]' : 'text-[#9D7F85]'
+                      }`}
+                    >
+                      {item.registered ? 'Ativo' : 'Pendente'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: RESUMO DA TURMA (Panorama Emocional Geral — Ring + Distribution) */}
+      {subTab === 'turma-summary' && (
+        <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6">
+          <div className="flex flex-col justify-between gap-3 border-b border-[#F3E9E5] pb-4 sm:flex-row sm:items-center">
+            <h2 className="font-display text-lg font-bold text-[#2B141A]">
+              Situação emocional — {dtTurma}
+            </h2>
+            <div className="flex items-center gap-2">
+              <input
+                type="month"
+                aria-label="Filtrar mês"
+                value={monthFilter}
+                onChange={(e) => setMonthFilter(e.target.value)}
+                className="tabular-nums rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3 py-1.5 text-xs font-semibold text-[#2B141A] focus:border-[#6B1D2F] focus:outline-none"
+              />
+              {monthFilter && (
+                <button
+                  type="button"
+                  onClick={() => setMonthFilter('')}
+                  className="text-xs font-semibold text-[#6B1D2F] hover:underline"
+                >
+                  Todos
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-5 flex flex-col items-center gap-6 sm:flex-row">
+            <div className="relative flex h-32 w-32 shrink-0 items-center justify-center">
+              <svg viewBox="0 0 100 100" className="h-32 w-32 -rotate-90">
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="38"
+                  fill="none"
+                  stroke="#F3E9E5"
+                  strokeWidth="11"
+                />
+                {ringSegments.map((seg) => (
                   <circle
+                    key={seg.id}
                     cx="50"
                     cy="50"
                     r="38"
                     fill="none"
-                    stroke="#F3E9E5"
+                    stroke={seg.color}
                     strokeWidth="11"
+                    strokeDasharray={seg.dashArray}
+                    strokeDashoffset={seg.dashOffset}
                   />
-                  {ringSegments.map((seg) => (
-                    <circle
-                      key={seg.id}
-                      cx="50"
-                      cy="50"
-                      r="38"
-                      fill="none"
-                      stroke={seg.color}
-                      strokeWidth="11"
-                      strokeDasharray={seg.dashArray}
-                      strokeDashoffset={seg.dashOffset}
-                    />
-                  ))}
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span className="font-display tabular-nums text-2xl font-bold text-[#2B141A]">
-                    {totalEntries}
-                  </span>
-                  <span className="text-[11px] font-medium text-[#6E5057]">
-                    {totalEntries === 1 ? 'registro' : 'registros'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="w-full flex-1">
-                {totalEntries === 0 ? (
-                  <p className="text-sm text-[#6E5057]">
-                    Ainda não há registros de bem-estar para o {dtTurma}
-                    {monthFilter ? ' neste mês' : ''}.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                    {MOODS.map((m) => {
-                      const count = overallByMood[m.id] ?? 0;
-                      const pct =
-                        totalEntries === 0 ? 0 : Math.round((count / totalEntries) * 100);
-                      return (
-                        <div
-                          key={m.id}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-[#F3E9E5] bg-[#FBF8F6] px-3 py-2"
-                        >
-                          <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-[#2B141A]">
-                            <MoodSticker
-                              moodId={m.id}
-                              sticker={stickerMap[m.id]}
-                              size="xs"
-                            />
-                            <span className="truncate">{m.shortLabel}</span>
-                          </span>
-                          <span className="tabular-nums shrink-0 text-xs font-bold text-[#6B1D2F]">
-                            {count}{' '}
-                            <span className="font-normal text-[#6E5057]">({pct}%)</span>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* Anonymous Daily Turma Summary */}
-          <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6">
-            <div className="flex flex-col justify-between gap-3 border-b border-[#F3E9E5] pb-4 sm:flex-row sm:items-center">
-              <div>
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6B1D2F]">
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>Resumo Anônimo Diário da Turma</span>
-                </div>
-                <h2 className="font-display mt-1 text-lg font-bold text-[#2B141A]">
-                  Como o {dtTurma} tem se sentido por dia
-                </h2>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="date"
-                  aria-label="Filtrar resumo por data"
-                  value={selectedDayFilter}
-                  onChange={(e) => setSelectedDayFilter(e.target.value)}
-                  className="tabular-nums rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-2.5 py-1.5 text-xs text-[#2B141A]"
-                />
-                {selectedDayFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDayFilter('')}
-                    className="text-xs font-semibold text-[#6B1D2F] hover:underline"
-                  >
-                    Limpar
-                  </button>
-                )}
+                ))}
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span className="font-display tabular-nums text-2xl font-bold text-[#2B141A]">
+                  {totalEntries}
+                </span>
+                <span className="text-[11px] text-[#6E5057]">registros</span>
               </div>
             </div>
 
-            <p className="mt-3 text-xs leading-relaxed text-[#6E5057]">
-              Aqui você acompanha apenas a quantidade de estudantes que marcaram um dia bom, neutro ou ruim/difícil em cada data — a identidade e as anotações pessoais nunca são exibidas.
-            </p>
+            <div className="w-full flex-1">
+              {totalEntries === 0 ? (
+                <p className="text-sm text-[#6E5057]">Sem registros no período.</p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {MOODS.map((m) => {
+                    const count = overallByMood[m.id] ?? 0;
+                    const pct =
+                      totalEntries === 0 ? 0 : Math.round((count / totalEntries) * 100);
+                    return (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#F3E9E5] bg-[#FBF8F6] px-3 py-2"
+                      >
+                        <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-[#2B141A]">
+                          <MoodSticker moodId={m.id} size="xs" />
+                          <span className="truncate">{m.shortLabel}</span>
+                        </span>
+                        <span className="tabular-nums shrink-0 text-xs font-bold text-[#6B1D2F]">
+                          {count} <span className="font-normal text-[#6E5057]">({pct}%)</span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 3: RESUMO (Compact Monthly Calendar with 1, 2, 3 count badge on each day) */}
+      {subTab === 'calendar' && (
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+          <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6 lg:col-span-7">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-[#2B141A]">
+                {MONTH_NAMES[calMonth]} <span className="tabular-nums">{calYear}</span>
+              </h2>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Mês anterior"
+                  onClick={() => {
+                    if (calMonth === 0) {
+                      setCalYear((y) => y - 1);
+                      setCalMonth(11);
+                    } else {
+                      setCalMonth((m) => m - 1);
+                    }
+                  }}
+                  className="rounded-xl border border-[#E8D8D3] p-1.5 text-[#5A343E] hover:border-[#6B1D2F]"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Próximo mês"
+                  onClick={() => {
+                    if (calMonth === 11) {
+                      setCalYear((y) => y + 1);
+                      setCalMonth(0);
+                    } else {
+                      setCalMonth((m) => m + 1);
+                    }
+                  }}
+                  className="rounded-xl border border-[#E8D8D3] p-1.5 text-[#5A343E] hover:border-[#6B1D2F]"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mb-2 grid grid-cols-7 text-center text-xs font-semibold text-[#6E5057]">
+              {WEEKDAYS.map((wd) => (
+                <div key={wd} className="py-1">
+                  {wd}
+                </div>
+              ))}
+            </div>
 
             {loading ? (
-              <div className="mt-4 space-y-3">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <div key={i} className="h-16 animate-pulse rounded-xl bg-[#F3E9E5]" />
+              <div className="grid grid-cols-7 gap-2">
+                {Array.from({ length: 35 }).map((_, i) => (
+                  <div key={i} className="h-12 animate-pulse rounded-xl bg-[#F3E9E5]" />
                 ))}
               </div>
-            ) : visibleSummaries.length === 0 ? (
-              <div className="py-10 text-center text-sm text-[#6E5057]">
-                Nenhum registro anônimo encontrado para o {dtTurma}
-                {selectedDayFilter ? ' nesta data' : ''}.
-              </div>
             ) : (
-              <div className="mt-4 divide-y divide-[#F3E9E5]">
-                {visibleSummaries.map((day) => {
-                  const formatted = new Date(day.date + 'T12:00:00').toLocaleDateString(
-                    'pt-BR',
-                    { day: '2-digit', month: 'long' }
-                  );
-                  const needsAttention = day.badCount >= 2;
+              <div className="grid grid-cols-7 gap-1.5">
+                {calendarCells.map((cell, idx) => {
+                  if (!cell.day || !cell.ymd) {
+                    return <div key={`empty_${idx}`} className="h-14" />;
+                  }
+                  const summary = dailyByDate.get(cell.ymd);
+                  const isSelected = selectedCalDate === cell.ymd;
+                  const hasAlertDay = Boolean(summary && summary.badCount >= 2);
+
                   return (
-                    <div key={day.date} className="py-3.5">
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <span className="font-display tabular-nums text-sm font-bold text-[#2B141A]">
-                          {formatted}
-                        </span>
-                        <span className="tabular-nums text-xs text-[#6E5057]">
-                          {day.totalCount} registro{day.totalCount === 1 ? '' : 's'} no dia
-                        </span>
-                      </div>
-
-                      <div className="mt-2 grid grid-cols-3 gap-2">
-                        <div className="rounded-xl border border-[#A7CFC0] bg-[#F2F8F5] px-2.5 py-2">
-                          <div className="tabular-nums font-mono text-sm font-bold text-[#1F4A3A]">
-                            {day.goodCount}
-                          </div>
-                          <div className="text-[11px] font-medium text-[#1F4A3A]">
-                            Dia bom / acolhido
-                          </div>
-                        </div>
-
-                        <div className="rounded-xl border border-[#E9CFA0] bg-[#FDF8EE] px-2.5 py-2">
-                          <div className="tabular-nums font-mono text-sm font-bold text-[#6D4710]">
-                            {day.neutralCount}
-                          </div>
-                          <div className="text-[11px] font-medium text-[#6D4710]">
-                            Neutro / cansado
-                          </div>
-                        </div>
-
-                        <div
-                          className={`rounded-xl border px-2.5 py-2 ${
-                            needsAttention
-                              ? 'border-[#E6B3BA] bg-[#FDF2F4]'
-                              : 'border-[#E9B99F] bg-[#FDF3EE]'
+                    <button
+                      key={cell.ymd}
+                      type="button"
+                      onClick={() => setSelectedCalDate(cell.ymd!)}
+                      className={`relative flex h-14 flex-col items-center justify-center rounded-xl border transition-colors ${
+                        isSelected
+                          ? 'border-[#6B1D2F] bg-[#FBF3F4] ring-2 ring-[#6B1D2F]/20'
+                          : summary
+                            ? hasAlertDay
+                              ? 'border-[#E6B3BA] bg-[#FDF2F4]/70 hover:border-[#9B1C1C]'
+                              : 'border-[#C4838A]/60 bg-[#FBF8F6] hover:border-[#6B1D2F]'
+                            : 'border-[#F3E9E5] bg-white text-[#9D7F85] hover:border-[#E8D8D3]'
+                      }`}
+                    >
+                      {summary && (
+                        <span
+                          className={`tabular-nums absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white shadow-xs ${
+                            hasAlertDay ? 'bg-[#9B1C1C]' : 'bg-[#6B1D2F]'
                           }`}
                         >
-                          <div
-                            className={`tabular-nums font-mono text-sm font-bold ${
-                              needsAttention ? 'text-[#8B1E2B]' : 'text-[#7B341E]'
-                            }`}
-                          >
-                            {day.badCount}
-                          </div>
-                          <div
-                            className={`text-[11px] font-medium ${
-                              needsAttention ? 'text-[#8B1E2B]' : 'text-[#7B341E]'
-                            }`}
-                          >
-                            Dia ruim / difícil
-                          </div>
-                        </div>
-                      </div>
-
-                      {needsAttention && (
-                        <p className="mt-2 text-xs font-medium text-[#9B1C1C]">
-                          Atenção: {day.badCount} estudantes indicaram um dia ruim nesta data. Considere enviar um recadinho de apoio ou conversar com a turma.
-                        </p>
+                          {summary.totalCount}
+                        </span>
                       )}
-                    </div>
+                      <span
+                        className={`tabular-nums text-xs font-semibold ${
+                          summary ? 'text-[#2B141A]' : 'text-[#8C6D73]'
+                        }`}
+                      >
+                        {cell.day}
+                      </span>
+                      {summary && (
+                        <span className="mt-1 flex items-center gap-0.5">
+                          {summary.goodCount > 0 && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#2F6B55]" />
+                          )}
+                          {summary.neutralCount > 0 && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#B7791F]" />
+                          )}
+                          {summary.badCount > 0 && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#9B1C1C]" />
+                          )}
+                        </span>
+                      )}
+                    </button>
                   );
                 })}
               </div>
             )}
           </section>
+
+          <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6 lg:col-span-5">
+            {selectedDaySummary ? (
+              <div className="space-y-4">
+                <div className="border-b border-[#F3E9E5] pb-3">
+                  <p className="text-xs font-semibold text-[#6B1D2F]">{dtTurma}</p>
+                  <h3 className="font-display mt-0.5 text-lg font-bold text-[#2B141A]">
+                    {formatReadablePtBr(selectedDaySummary.date)}
+                  </h3>
+                  <p className="tabular-nums text-xs text-[#6E5057]">
+                    {selectedDaySummary.totalCount} registro
+                    {selectedDaySummary.totalCount === 1 ? '' : 's'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-xl border border-[#A7CFC0] bg-[#F2F8F5] p-3 text-center">
+                    <div className="tabular-nums font-mono text-lg font-bold text-[#1F4A3A]">
+                      {selectedDaySummary.goodCount}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#1F4A3A]">Bom</div>
+                  </div>
+                  <div className="rounded-xl border border-[#E9CFA0] bg-[#FDF8EE] p-3 text-center">
+                    <div className="tabular-nums font-mono text-lg font-bold text-[#6D4710]">
+                      {selectedDaySummary.neutralCount}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#6D4710]">Neutro</div>
+                  </div>
+                  <div className="rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] p-3 text-center">
+                    <div className="tabular-nums font-mono text-lg font-bold text-[#8B1E2B]">
+                      {selectedDaySummary.badCount}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#8B1E2B]">Atenção</div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="py-10 text-center text-xs text-[#6E5057]">
+                {selectedCalDate
+                  ? `Sem registros em ${formatReadablePtBr(selectedCalDate)}.`
+                  : 'Toque em um dia com número no calendário para ver o resumo.'}
+              </div>
+            )}
+          </section>
         </div>
-      ) : (
+      )}
+
+      {/* TAB 4: AVISOS DO DT (Targeted notifications to Students & Teachers of this Turma) */}
+      {subTab === 'notices' && (
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           <form
             onSubmit={handlePostNotice}
             className="space-y-4 rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6 lg:col-span-6"
           >
+            <h2 className="font-display text-lg font-bold text-[#2B141A]">
+              Nova notificação · {dtTurma}
+            </h2>
+
+            {/* Audience selector */}
             <div>
-              <h2 className="font-display text-lg font-bold text-[#2B141A]">
-                Enviar aviso importante ou recadinho
-              </h2>
-              <p className="text-xs text-[#6E5057]">
-                Fica visível no sininho de notificações dos estudantes do {dtTurma}.
-              </p>
+              <p className="mb-1.5 text-xs font-semibold text-[#5A343E]">Destinatários</p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'students', label: 'Estudantes' },
+                    { id: 'teachers', label: 'Professores' },
+                    { id: 'both', label: 'Ambos' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setTargetAudience(opt.id);
+                      setSelectedRecipientIds([]);
+                    }}
+                    className={`rounded-xl border px-2 py-2 text-xs font-semibold transition-colors ${
+                      targetAudience === opt.id
+                        ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#6B1D2F]'
+                        : 'border-[#E8D8D3] bg-white text-[#6E5057]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Optional specific user targeting */}
+            <div className="rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] p-3">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#5A343E]">
+                <input
+                  type="checkbox"
+                  checked={useSpecificRecipients}
+                  onChange={(e) => {
+                    setUseSpecificRecipients(e.target.checked);
+                    setSelectedRecipientIds([]);
+                  }}
+                  className="h-3.5 w-3.5 rounded accent-[#6B1D2F]"
+                />
+                <span>Escolher pessoas específicas</span>
+              </label>
+
+              {useSpecificRecipients && (
+                <div className="mt-2.5 max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                  {(targetAudience === 'students' || targetAudience === 'both') &&
+                    recipientStudents.map((st) => {
+                      const active = selectedRecipientIds.includes(st.id);
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => toggleRecipient(st.id)}
+                          className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs ${
+                            active
+                              ? 'border-[#6B1D2F] bg-[#FBF3F4] font-semibold text-[#521523]'
+                              : 'border-[#E8D8D3] bg-white text-[#45272F]'
+                          }`}
+                        >
+                          <span className="truncate">{st.name} (Aluno)</span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6B1D2F]" />}
+                        </button>
+                      );
+                    })}
+                  {(targetAudience === 'teachers' || targetAudience === 'both') &&
+                    turmaTeachers.map((prof) => {
+                      const active = selectedRecipientIds.includes(prof.id);
+                      return (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          onClick={() => toggleRecipient(prof.id)}
+                          className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs ${
+                            active
+                              ? 'border-[#6B1D2F] bg-[#FBF3F4] font-semibold text-[#521523]'
+                              : 'border-[#E8D8D3] bg-white text-[#45272F]'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {prof.name} (Prof. · {prof.subject})
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6B1D2F]" />}
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setKind('aviso')}
-                className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
                   kind === 'aviso'
                     ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#521523]'
                     : 'border-[#E8D8D3] bg-white text-[#6E5057]'
                 }`}
               >
-                Aviso Importante
+                Aviso
               </button>
               <button
                 type="button"
                 onClick={() => setKind('recado')}
-                className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
                   kind === 'recado'
                     ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#521523]'
                     : 'border-[#E8D8D3] bg-white text-[#6E5057]'
                 }`}
               >
-                Recadinho de Apoio
+                Recado
               </button>
             </div>
 
-            <div>
-              <label
-                htmlFor="dt-notice-title"
-                className="mb-1 block text-xs font-semibold text-[#5A343E]"
-              >
-                Título
-              </label>
-              <input
-                id="dt-notice-title"
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Ex.: Reunião de acolhimento na quarta-feira"
-                className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3.5 py-2 text-sm text-[#2B141A] focus:border-[#6B1D2F] focus:bg-white focus:outline-none"
-              />
-            </div>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Título"
+              className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3.5 py-2 text-sm text-[#2B141A] focus:border-[#6B1D2F] focus:bg-white focus:outline-none"
+            />
 
-            <div>
-              <label
-                htmlFor="dt-notice-msg"
-                className="mb-1 block text-xs font-semibold text-[#5A343E]"
-              >
-                Mensagem para o {dtTurma}
-              </label>
-              <textarea
-                id="dt-notice-msg"
-                rows={4}
-                required
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="Escreva o aviso ou recado carinhoso para sua turma..."
-                className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3.5 py-2 text-sm text-[#2B141A] focus:border-[#6B1D2F] focus:bg-white focus:outline-none"
-              />
-            </div>
+            <textarea
+              rows={4}
+              required
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="Mensagem..."
+              className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3.5 py-2 text-sm text-[#2B141A] focus:border-[#6B1D2F] focus:bg-white focus:outline-none"
+            />
 
             {postError && (
-              <p className="rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] px-3 py-2 text-xs font-medium text-[#8B1E2B]">
+              <p className="rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] px-3 py-2 text-xs text-[#8B1E2B]">
                 {postError}
               </p>
             )}
@@ -672,34 +999,28 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
             <button
               type="submit"
               disabled={posting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#521523] disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#521523] disabled:opacity-60"
             >
               <Send className="h-4 w-4" />
-              <span>
-                {posting
-                  ? 'Publicando...'
-                  : `Publicar ${kind === 'aviso' ? 'aviso' : 'recadinho'} no ${dtTurma}`}
-              </span>
+              <span>{posting ? 'Enviando...' : 'Enviar notificação'}</span>
             </button>
           </form>
 
           <div className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6 lg:col-span-6">
             <h3 className="font-display text-base font-bold text-[#2B141A]">
-              Mural publicado para o {dtTurma}
+              Enviadas · {dtTurma}
             </h3>
             {notices.length === 0 ? (
-              <p className="mt-3 text-xs text-[#6E5057]">
-                Nenhum aviso ou recadinho publicado para esta turma ainda.
-              </p>
+              <p className="mt-4 text-xs text-[#6E5057]">Nenhuma notificação enviada.</p>
             ) : (
               <div className="mt-3 divide-y divide-[#F3E9E5]">
                 {notices.map((n) => (
-                  <article key={n.id} className="py-3.5">
+                  <article key={n.id} className="py-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="text-[11px] font-semibold text-[#6B1D2F]">
-                          {n.kind === 'aviso' ? 'Aviso importante' : 'Recadinho'} ·{' '}
-                          <span className="tabular-nums text-[#6E5057]">
+                          {audienceBadge(n)} ·{' '}
+                          <span className="tabular-nums font-normal text-[#6E5057]">
                             {new Date(n.createdAt).toLocaleDateString('pt-BR')}
                           </span>
                         </span>
@@ -707,16 +1028,14 @@ export function ClassDirectorTab({ user, onUserUpdated }: ClassDirectorTabProps)
                       </div>
                       <button
                         type="button"
-                        aria-label="Excluir aviso"
+                        aria-label="Excluir"
                         onClick={() => handleDeleteNotice(n.id)}
                         className="rounded-lg p-1.5 text-[#9D7F85] hover:bg-[#FDF2F4] hover:text-[#9B1C1C]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[#45272F]">
-                      {n.message}
-                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-[#45272F]">{n.message}</p>
                   </article>
                 ))}
               </div>
