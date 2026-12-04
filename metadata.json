@@ -1,0 +1,6 @@
+{
+  "name": "Nossos Ritmos",
+  "description": "Plataforma escolar inclusiva para sorteio de grupos por habilidades complementares, acompanhamento diário de bem-estar e canal Alerta Vermelho.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
