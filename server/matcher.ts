@@ -1,4 +1,10 @@
-import type { DrawnTeam, SkillId, StudentRosterItem, TeamDraw } from '../src/types.ts';
+import type {
+  DrawnTeam,
+  SkillId,
+  StudentRosterItem,
+  TeamDraw,
+  TeamFeedbackRating,
+} from '../src/types.ts';
 import { SKILL_MAP, SKILLS } from '../src/constants/schoolData.ts';
 
 function pairKey(a: string, b: string): string {
@@ -29,17 +35,46 @@ export function generateInclusiveTeams(params: GenerateTeamsParams): TeamDraw {
   const totalStudents = students.length;
   const safeTeamCount = Math.max(1, Math.min(params.teamCount, totalStudents));
 
-  // Build pair history weight map from past draws in this class
+  // Build pair history & teacher feedback maps from past draws in this class
   const pairHistory = new Map<string, number>();
+  const pairFeedbackAdjustment = new Map<string, number>();
+  let feedbackCountUsed = 0;
+
   pastDraws.forEach((draw, drawIdx) => {
-    // Most recent draws carry slightly more weight
+    // Most recent draws and draws created by this same teacher carry higher weight
     const recencyWeight = drawIdx >= pastDraws.length - 3 ? 1.5 : 1;
+    const ownerMultiplier = draw.createdById === createdById ? 1.6 : 1;
+
     for (const team of draw.teams) {
       const members = team.members;
+      const rating: TeamFeedbackRating | undefined = team.feedback?.rating;
+      if (rating && draw.createdById === createdById) {
+        feedbackCountUsed += 1;
+      }
+
       for (let i = 0; i < members.length; i++) {
         for (let j = i + 1; j < members.length; j++) {
           const key = pairKey(members[i].id, members[j].id);
           pairHistory.set(key, (pairHistory.get(key) ?? 0) + recencyWeight);
+
+          if (rating === 'did_not_work') {
+            // Strongly discourage putting this pair together again
+            pairFeedbackAdjustment.set(
+              key,
+              (pairFeedbackAdjustment.get(key) ?? 0) - 320 * ownerMultiplier
+            );
+          } else if (rating === 'partial') {
+            pairFeedbackAdjustment.set(
+              key,
+              (pairFeedbackAdjustment.get(key) ?? 0) - 90 * ownerMultiplier
+            );
+          } else if (rating === 'worked') {
+            // Partially softens repeat penalty so compatible peers remain an option when needed
+            pairFeedbackAdjustment.set(
+              key,
+              (pairFeedbackAdjustment.get(key) ?? 0) + 55 * ownerMultiplier
+            );
+          }
         }
       }
     }
@@ -81,12 +116,17 @@ export function generateInclusiveTeams(params: GenerateTeamsParams): TeamDraw {
         score += 45;
       }
 
-      // Strongly penalize repeating previous teammate pairs ("anti-panelinha")
+      // Penalize repeating previous teammate pairs + apply teacher feedback adjustments
       for (let i = 0; i < group.length; i++) {
         for (let j = i + 1; j < group.length; j++) {
-          const repeats = pairHistory.get(pairKey(group[i].id, group[j].id)) ?? 0;
+          const key = pairKey(group[i].id, group[j].id);
+          const repeats = pairHistory.get(key) ?? 0;
           if (repeats > 0) {
             score -= repeats * repeats * 90 + repeats * 55;
+          }
+          const feedbackDelta = pairFeedbackAdjustment.get(key) ?? 0;
+          if (feedbackDelta !== 0) {
+            score += feedbackDelta;
           }
         }
       }
@@ -192,6 +232,9 @@ export function generateInclusiveTeams(params: GenerateTeamsParams): TeamDraw {
     }
     if (teamTotalPairs > 0 && teamNewPairs === teamTotalPairs && pastDraws.length > 0) {
       note += ' · 100% duplas inéditas';
+    }
+    if (feedbackCountUsed > 0) {
+      note += ' · Feedbacks anteriores considerados';
     }
 
     return {

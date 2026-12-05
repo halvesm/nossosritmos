@@ -4,8 +4,11 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { AmbientBackdrop, resolveBackdropProfile } from './components/AmbientBackdrop.tsx';
 import { AuthPortal } from './components/AuthPortal.tsx';
+import { BrandLogoMark } from './components/BrandLogo.tsx';
 import { ClassDirectorTab } from './components/ClassDirectorTab.tsx';
+import { MessagesTab } from './components/MessagesTab.tsx';
 import { MoodCalendarTab } from './components/MoodCalendarTab.tsx';
 import { ProfileTab } from './components/ProfileTab.tsx';
 import { RedAlertTab } from './components/RedAlertTab.tsx';
@@ -19,13 +22,16 @@ import {
   SideNav,
   TopBar,
 } from './components/TopBar.tsx';
-import { apiRequest, getStoredToken, setStoredToken } from './lib/api.ts';
-import { signOutGoogleAccount } from './lib/firebaseAuth.ts';
+import {
+  apiRequest,
+  clearAllSessions,
+  restoreSessionReady,
+  setStoredToken,
+} from './lib/api.ts';
 import type { UserProfile } from './types.ts';
 
 function defaultTabForUser(user: UserProfile): AppTab {
-  if (user.role === 'teacher') return 'inicio';
-  if (user.role === 'management') return user.isSupportCoordinator ? 'alerta' : 'inicio';
+  if (user.role === 'teacher' || user.role === 'management') return 'inicio';
   return 'ritmo';
 }
 
@@ -33,6 +39,7 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [activeTab, setActiveTab] = useState<AppTab>('ritmo');
+  const [drawTargetTurma, setDrawTargetTurma] = useState<string>('');
   const [alertBadgeCount, setAlertBadgeCount] = useState(0);
   const [bellRefreshSignal, setBellRefreshSignal] = useState(0);
 
@@ -58,24 +65,28 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const token = getStoredToken();
-    if (!token) {
-      setCheckingSession(false);
-      return;
-    }
-    apiRequest<{ user: UserProfile }>('/api/auth/me')
+    let active = true;
+    restoreSessionReady()
+      .then((hasSession) => {
+        if (!hasSession) return null;
+        return apiRequest<{ user: UserProfile }>('/api/auth/me');
+      })
       .then((res) => {
+        if (!active || !res) return;
         setUser(res.user);
         setActiveTab(defaultTabForUser(res.user));
         refreshAlertBadge(res.user);
       })
       .catch(() => {
         setStoredToken(null);
-        setUser(null);
+        if (active) setUser(null);
       })
       .finally(() => {
-        setCheckingSession(false);
+        if (active) setCheckingSession(false);
       });
+    return () => {
+      active = false;
+    };
   }, [refreshAlertBadge]);
 
   useEffect(() => {
@@ -102,17 +113,20 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    setStoredToken(null);
-    void signOutGoogleAccount();
+    void clearAllSessions();
     setUser(null);
     setAlertBadgeCount(0);
   };
 
   if (checkingSession) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6EFEA] text-[#2B141A]">
+      <div className="relative isolate flex min-h-screen items-center justify-center text-[#2B141A]">
+        <AmbientBackdrop profile="guest" page="loading" />
         <div className="text-center">
-          <p className="font-display text-3xl font-bold text-[#6B1D2F]">Nossos Ritmos</p>
+          <div className="mx-auto mb-3 flex justify-center">
+            <BrandLogoMark className="h-14 w-14" />
+          </div>
+          <p className="font-brand text-3xl font-bold text-[#6B1D2F]">Nossos Ritmos</p>
           <p className="mt-1 text-xs text-[#6E5057]">EEEP Adriano Nobre · Itapajé</p>
         </div>
       </div>
@@ -124,7 +138,8 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F6EFEA] pb-20 text-[#2B141A] lg:pb-0">
+    <div className="relative isolate flex min-h-screen w-full flex-col overflow-x-clip pb-20 text-[#2B141A] lg:pb-0">
+      <AmbientBackdrop profile={resolveBackdropProfile(user)} page={activeTab} />
       <TopBar
         user={user}
         activeTab={activeTab}
@@ -144,13 +159,23 @@ export default function App() {
 
         <main className="min-w-0 flex-1">
           {activeTab === 'inicio' && user.role !== 'student' && (
-            <TeacherHomeTab user={user} />
+            <TeacherHomeTab
+              user={user}
+              onOpenTeamDraw={(targetTurma) => {
+                setDrawTargetTurma(targetTurma);
+                setActiveTab('sorteio');
+              }}
+            />
           )}
           {activeTab === 'diretor-turma' && user.role === 'teacher' && user.dtTurma && (
             <ClassDirectorTab user={user} onUserUpdated={handleUserUpdated} />
           )}
           {activeTab === 'perfil' && (
-            <ProfileTab user={user} onUserUpdated={handleUserUpdated} />
+            <ProfileTab
+              user={user}
+              onUserUpdated={handleUserUpdated}
+              onOpenSupportChannel={() => setActiveTab('rede-apoio')}
+            />
           )}
           {activeTab === 'ritmo' && <MoodCalendarTab user={user} />}
           {activeTab === 'habilidades' &&
@@ -169,19 +194,33 @@ export default function App() {
             />
           )}
           {activeTab === 'sorteio' && user.role === 'teacher' && (
-            <TeamDrawTab user={user} />
+            <TeamDrawTab
+              user={user}
+              initialTurma={drawTargetTurma}
+              onDrawShared={() => setBellRefreshSignal((n) => n + 1)}
+            />
           )}
-          {activeTab === 'alerta' &&
-            (user.role === 'student' || Boolean(user.isSupportCoordinator)) && (
-              <RedAlertTab user={user} />
+          {activeTab === 'mensagens' && (
+            <MessagesTab
+              user={user}
+              onNoticesChanged={() => setBellRefreshSignal((n) => n + 1)}
+              onOpenSupport={() => setActiveTab('rede-apoio')}
+            />
+          )}
+          {activeTab === 'alerta' && Boolean(user.isSupportCoordinator) && (
+            <RedAlertTab user={user} />
+          )}
+          {(activeTab === 'rede-apoio' || activeTab === 'alerta') &&
+            user.role === 'student' && (
+              <SupportDirectoryTab
+                user={user}
+                onOpenProfile={() => setActiveTab('perfil')}
+              />
             )}
-          {activeTab === 'rede-apoio' && user.role === 'student' && (
-            <SupportDirectoryTab user={user} onOpenAlert={() => setActiveTab('alerta')} />
-          )}
         </main>
       </div>
 
-      <footer className="border-t border-[#E8D8D3] bg-white/80">
+      <footer className="w-full border-t border-[#E8D8D3] bg-white/80">
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-2 px-4 py-4 text-xs text-[#6E5057] sm:flex-row sm:items-center sm:px-6">
           <span>
             <strong className="font-semibold text-[#6B1D2F]">Nossos Ritmos</strong> ·

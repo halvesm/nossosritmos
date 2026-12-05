@@ -1,9 +1,20 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Playfair Display", Georgia, serif;
+  --font-display: "Outfit", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-brand: "Lora", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --in-oklab: ;
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
 }
 
 @layer base {
@@ -11,15 +22,94 @@
     font-family: var(--font-sans);
     color: #2B141A;
     background-color: #F6EFEA;
+    letter-spacing: 0.012em;
+    line-height: 1.55;
+    overflow-x: clip;
   }
 
-  h1, h2, h3, .font-display {
+  body {
+    letter-spacing: 0.012em;
+    line-height: 1.55;
+    overflow-x: clip;
+  }
+
+  h1, .font-brand {
+    font-family: var(--font-brand);
+    letter-spacing: 0.015em;
+    line-height: 1.22;
+    text-wrap: balance;
+  }
+
+  h2, h3, .font-display {
     font-family: var(--font-display);
+    letter-spacing: 0.014em;
+    line-height: 1.32;
     text-wrap: balance;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.nr-ambient-canvas {
+  background-color: #F6EFEA;
+  background-image:
+    radial-gradient(60% 45% at 92% 6%, rgba(196, 131, 138, 0.14), transparent 70%),
+    radial-gradient(50% 42% at 6% 90%, rgba(233, 207, 160, 0.18), transparent 72%),
+    radial-gradient(40% 35% at 84% 86%, rgba(59, 105, 120, 0.06), transparent 72%),
+    linear-gradient(155deg var(--in-oklab), #F8F2EE 0%, #F6EFEA 52%, #F3E9E3 100%);
+}
+
+.nr-view-enter {
+  animation: nr-view-enter 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nr-view-enter {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+/* Accordion disclosure styling (Modern Web Guidance) */
+.nr-skill-details > summary {
+  list-style: none;
+}
+
+.nr-skill-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.nr-skill-details > summary .nr-chevron {
+  transition: transform 0.22s ease;
+  transform: rotate(-90deg);
+}
+
+.nr-skill-details[open] > summary .nr-chevron {
+  transform: rotate(0deg);
+}
+
+.nr-skill-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.nr-skill-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nr-skill-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
   }
 }
 

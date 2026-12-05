@@ -10,6 +10,7 @@ import {
   SKILLS,
   TURMAS,
 } from '../constants/schoolData.ts';
+import { SkillSectionsPicker } from './SkillSectionsPicker.tsx';
 import { apiRequest } from '../lib/api.ts';
 import type {
   CollaborationPreference,
@@ -270,30 +271,12 @@ export function SkillsRosterTab({
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {SKILLS.map((skill) => {
-              const selected = mySkills.includes(skill.id);
-              return (
-                <button
-                  key={skill.id}
-                  type="button"
-                  onClick={() => toggleMySkill(skill.id)}
-                  className={`flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
-                    selected
-                      ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#521523]'
-                      : 'border-[#E8D8D3] bg-[#FBF8F6] text-[#45272F] hover:border-[#C4838A]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold">{skill.label}</span>
-                    {selected && <Check className="h-4 w-4 shrink-0 text-[#6B1D2F]" />}
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed opacity-80">
-                    {skill.description}
-                  </p>
-                </button>
-              );
-            })}
+          <div className="mt-4">
+            <SkillSectionsPicker
+              selected={mySkills}
+              onToggle={toggleMySkill}
+              variant="cards"
+            />
           </div>
 
           <div className="mt-5 rounded-2xl border border-[#E8D8D3] bg-[#FBF8F6] p-4">
@@ -618,7 +601,7 @@ export function SkillsRosterTab({
                     {item.turma}
                   </span>
                   <span className="tabular-nums text-xs font-semibold text-[#6B1D2F]">
-                    {item.studentCount}/{item.enrolledCount}
+                    {item.enrolledCount} alunos
                   </span>
                 </div>
                 <p className="mt-0.5 truncate text-[11px] font-medium text-[#5A343E]">
@@ -626,6 +609,8 @@ export function SkillsRosterTab({
                 </p>
                 <p className="mt-1.5 truncate text-xs font-medium text-[#6E5057]">
                   {item.leaderName ? `Líder: ${item.leaderName}` : 'Sem líder cadastrado'}
+                  {' · '}
+                  <span className="tabular-nums">{item.studentCount} no app</span>
                 </p>
               </button>
             ))}
@@ -709,32 +694,17 @@ export function SkillsRosterTab({
             <p className="mb-2 text-xs font-semibold text-[#5A343E]">
               Habilidades principais
             </p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
-              {SKILLS.map((skill) => {
-                const active = newSkills.includes(skill.id);
-                return (
-                  <button
-                    key={skill.id}
-                    type="button"
-                    onClick={() =>
-                      setNewSkills((prev) =>
-                        prev.includes(skill.id)
-                          ? prev.filter((s) => s !== skill.id)
-                          : [...prev, skill.id]
-                      )
-                    }
-                    className={`flex items-center justify-between rounded-xl border px-2.5 py-2 text-xs font-medium ${
-                      active
-                        ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#521523]'
-                        : 'border-[#E8D8D3] bg-white text-[#6E5057]'
-                    }`}
-                  >
-                    <span className="truncate">{skill.shortLabel}</span>
-                    {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6B1D2F]" />}
-                  </button>
-                );
-              })}
-            </div>
+            <SkillSectionsPicker
+              selected={newSkills}
+              onToggle={(skillId) =>
+                setNewSkills((prev) =>
+                  prev.includes(skillId)
+                    ? prev.filter((s) => s !== skillId)
+                    : [...prev, skillId]
+                )
+              }
+              variant="compact"
+            />
           </div>
 
           <div className="mt-4">

@@ -1,11 +1,11 @@
 {
-  "projectId": "eucorretor-5ac2f",
-  "appId": "1:437031260551:web:c88e6040d5fdfdd6598322",
-  "apiKey": "AIzaSyD70_nJC9k99cn-Czgzl7DA0WXupr88yDs",
-  "authDomain": "eucorretor-5ac2f.firebaseapp.com",
-  "storageBucket": "eucorretor-5ac2f.firebasestorage.app",
-  "messagingSenderId": "437031260551",
+  "projectId": "nossosritmos",
+  "appId": "1:354390284787:web:d6d2fcaa014b64baaf1a86",
+  "apiKey": "AIzaSyBGgE44gcNHDn6JfjGc4uRBncmV_9ALRwQ",
+  "authDomain": "nossosritmos.firebaseapp.com",
+  "storageBucket": "nossosritmos.firebasestorage.app",
+  "messagingSenderId": "354390284787",
   "measurementId": "",
-  "oAuthClientId": "437031260551-233asgk3vpmkp9p4ob59tae2mbjge3n7.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

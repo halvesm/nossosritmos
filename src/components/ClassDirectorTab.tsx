@@ -16,8 +16,8 @@ import {
   COLLABORATION_PREFERENCES,
   MOODS,
   SKILL_MAP,
-  SKILLS,
 } from '../constants/schoolData.ts';
+import { SkillSectionsPicker } from './SkillSectionsPicker.tsx';
 import { apiRequest } from '../lib/api.ts';
 import type {
   CollaborationPreference,
@@ -32,6 +32,7 @@ import type {
   UserProfile,
 } from '../types.ts';
 import { MoodSticker } from './MoodSticker.tsx';
+import { OccurrenceCalendar } from './OccurrenceCalendar.tsx';
 
 interface ClassDirectorTabProps {
   user: UserProfile;
@@ -62,9 +63,9 @@ function formatReadablePtBr(ymd: string): string {
 
 export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
   const dtTurma = user.dtTurma || '2º A';
-  const [subTab, setSubTab] = useState<'overview' | 'turma-summary' | 'calendar' | 'notices'>(
-    'overview'
-  );
+  const [subTab, setSubTab] = useState<
+    'overview' | 'turma-summary' | 'calendar' | 'occurrences' | 'notices'
+  >('overview');
 
   // Summary data
   const [notices, setNotices] = useState<DirectorNotice[]>([]);
@@ -328,17 +329,21 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
         </h1>
       </div>
 
-      {/* 4 Top Tabs: Visão Geral | Resumo da Turma | Resumo | Avisos do DT */}
+      {/* Top Tabs: Visão Geral | Roda Emocional | Calendário Emocional | Ocorrências | Avisos do DT */}
       <div
         role="tablist"
         aria-label="Menus da Turma DT"
-        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E8D8D3] bg-white p-1.5 sm:grid-cols-4"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E8D8D3] bg-white/95 p-1.5 sm:grid-cols-3 lg:grid-cols-5"
       >
         {(
           [
             { id: 'overview', label: 'Visão Geral' },
-            { id: 'turma-summary', label: 'Resumo da Turma' },
-            { id: 'calendar', label: 'Resumo' },
+            { id: 'turma-summary', label: 'Roda Emocional' },
+            { id: 'calendar', label: 'Calendário Emocional' },
+            {
+              id: 'occurrences',
+              label: `Ocorrências${activeAlertsCount > 0 ? ` (${activeAlertsCount})` : ''}`,
+            },
             { id: 'notices', label: `Avisos do DT (${notices.length})` },
           ] as const
         ).map((tab) => (
@@ -369,10 +374,10 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
                 <span>Estudantes</span>
               </div>
               <p className="font-display tabular-nums mt-1 text-2xl font-bold text-[#2B141A]">
-                {studentCount}
+                {enrolledCount || studentCount}
                 {enrolledCount > 0 && (
-                  <span className="ml-1 font-sans text-xs font-medium text-[#6E5057]">
-                    / {enrolledCount}
+                  <span className="ml-1.5 font-sans text-xs font-medium text-[#6E5057]">
+                    ({studentCount} no app)
                   </span>
                 )}
               </p>
@@ -488,32 +493,17 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
                   </select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                  {SKILLS.map((skill) => {
-                    const active = newSkills.includes(skill.id);
-                    return (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        onClick={() =>
-                          setNewSkills((prev) =>
-                            prev.includes(skill.id)
-                              ? prev.filter((s) => s !== skill.id)
-                              : [...prev, skill.id]
-                          )
-                        }
-                        className={`flex items-center justify-between rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
-                          active
-                            ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#521523]'
-                            : 'border-[#E8D8D3] bg-white text-[#6E5057]'
-                        }`}
-                      >
-                        <span className="truncate">{skill.shortLabel}</span>
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6B1D2F]" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SkillSectionsPicker
+                  selected={newSkills}
+                  onToggle={(skillId) =>
+                    setNewSkills((prev) =>
+                      prev.includes(skillId)
+                        ? prev.filter((s) => s !== skillId)
+                        : [...prev, skillId]
+                    )
+                  }
+                  variant="compact"
+                />
 
                 {addError && (
                   <p className="rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] px-3 py-2 text-xs text-[#8B1E2B]">
@@ -728,16 +718,16 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
             </div>
 
             {loading ? (
-              <div className="grid grid-cols-7 gap-2">
+              <div className="grid grid-cols-7 gap-1.5">
                 {Array.from({ length: 35 }).map((_, i) => (
-                  <div key={i} className="h-12 animate-pulse rounded-xl bg-[#F3E9E5]" />
+                  <div key={i} className="h-12 animate-pulse rounded-xl bg-[#F3E9E5] sm:h-14" />
                 ))}
               </div>
             ) : (
-              <div className="grid grid-cols-7 gap-1.5">
+              <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
                 {calendarCells.map((cell, idx) => {
                   if (!cell.day || !cell.ymd) {
-                    return <div key={`empty_${idx}`} className="h-14" />;
+                    return <div key={`empty_${idx}`} className="h-12 sm:h-14" />;
                   }
                   const summary = dailyByDate.get(cell.ymd);
                   const isSelected = selectedCalDate === cell.ymd;
@@ -748,7 +738,7 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
                       key={cell.ymd}
                       type="button"
                       onClick={() => setSelectedCalDate(cell.ymd!)}
-                      className={`relative flex h-14 flex-col items-center justify-center rounded-xl border transition-colors ${
+                      className={`flex h-12 flex-col justify-between overflow-hidden rounded-xl border p-1 text-left transition-colors sm:h-14 sm:p-1.5 ${
                         isSelected
                           ? 'border-[#6B1D2F] bg-[#FBF3F4] ring-2 ring-[#6B1D2F]/20'
                           : summary
@@ -758,24 +748,26 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
                             : 'border-[#F3E9E5] bg-white text-[#9D7F85] hover:border-[#E8D8D3]'
                       }`}
                     >
-                      {summary && (
+                      <div className="flex w-full items-start justify-between gap-0.5">
                         <span
-                          className={`tabular-nums absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white shadow-xs ${
-                            hasAlertDay ? 'bg-[#9B1C1C]' : 'bg-[#6B1D2F]'
+                          className={`tabular-nums text-xs font-semibold leading-none sm:text-sm ${
+                            summary ? 'text-[#2B141A]' : 'text-[#8C6D73]'
                           }`}
                         >
-                          {summary.totalCount}
+                          {cell.day}
                         </span>
-                      )}
-                      <span
-                        className={`tabular-nums text-xs font-semibold ${
-                          summary ? 'text-[#2B141A]' : 'text-[#8C6D73]'
-                        }`}
-                      >
-                        {cell.day}
-                      </span>
+                        {summary && (
+                          <span
+                            className={`tabular-nums inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-md px-1 text-[9px] font-bold leading-none text-white sm:text-[10px] ${
+                              hasAlertDay ? 'bg-[#9B1C1C]' : 'bg-[#6B1D2F]'
+                            }`}
+                          >
+                            {summary.totalCount}
+                          </span>
+                        )}
+                      </div>
                       {summary && (
-                        <span className="mt-1 flex items-center gap-0.5">
+                        <span className="flex items-center gap-0.5">
                           {summary.goodCount > 0 && (
                             <span className="h-1.5 w-1.5 rounded-full bg-[#2F6B55]" />
                           )}
@@ -840,7 +832,10 @@ export function ClassDirectorTab({ user }: ClassDirectorTabProps) {
         </div>
       )}
 
-      {/* TAB 4: AVISOS DO DT (Targeted notifications to Students & Teachers of this Turma) */}
+      {/* TAB 4: CALENDÁRIO DE OCORRÊNCIAS / ALERTAS DA TURMA (Contagem sigilosa para o DT) */}
+      {subTab === 'occurrences' && <OccurrenceCalendar fixedTurma={dtTurma} />}
+
+      {/* TAB 5: AVISOS DO DT (Targeted notifications to Students & Teachers of this Turma) */}
       {subTab === 'notices' && (
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           <form

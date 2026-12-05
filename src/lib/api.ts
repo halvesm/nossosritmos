@@ -1,6 +1,17 @@
+import {
+  clearDemoSession,
+  dispatchApiRequest,
+  isDemoSession,
+  signOutFirebaseSession,
+  waitForAuthReady,
+} from './firebaseBackend.ts';
+import { auth } from './firebaseAuth.ts';
+
 const TOKEN_KEY = 'nossos_ritmos_token';
 
 export function getStoredToken(): string | null {
+  if (isDemoSession()) return 'demo';
+  if (auth.currentUser) return auth.currentUser.uid;
   try {
     return localStorage.getItem(TOKEN_KEY);
   } catch {
@@ -14,37 +25,27 @@ export function setStoredToken(token: string | null): void {
       localStorage.setItem(TOKEN_KEY, token);
     } else {
       localStorage.removeItem(TOKEN_KEY);
+      clearDemoSession();
     }
   } catch {
     // Ignore storage errors in restricted environments
   }
 }
 
+export async function restoreSessionReady(): Promise<boolean> {
+  if (isDemoSession()) return true;
+  const fbUser = await waitForAuthReady();
+  return Boolean(fbUser);
+}
+
+export async function clearAllSessions(): Promise<void> {
+  setStoredToken(null);
+  await signOutFirebaseSession();
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = getStoredToken();
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && options.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-
-  const response = await fetch(path, {
-    ...options,
-    headers,
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message =
-      typeof data?.error === 'string'
-        ? data.error
-        : 'Não foi possível concluir a solicitação. Tente novamente.';
-    throw new Error(message);
-  }
-  return data as T;
+  return dispatchApiRequest<T>(path, options);
 }

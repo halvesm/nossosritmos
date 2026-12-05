@@ -8,3 +8,4 @@ coverage/
 !.env.example
 data/nossos-ritmos-db.json
 data/session.secret
+.firebase/

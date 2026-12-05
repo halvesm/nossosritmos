@@ -211,8 +211,8 @@ function buildDefaultStaffDirectory(): StaffDirectoryEntry[] {
     email: s.defaultRole === 'support' ? SUPPORT_DEFAULT_EMAIL : '',
     role: s.defaultRole,
     subject: s.defaultSubject,
-    dtTurma: '',
-    teachingTurmas: [],
+    dtTurma: s.defaultDtTurma || '',
+    teachingTurmas: s.defaultDtTurma ? [s.defaultDtTurma] : [],
     isSupportLead: s.defaultRole === 'support',
   }));
 }
@@ -1014,14 +1014,23 @@ function migrateDbIfNeeded(db: DatabaseState): { db: DatabaseState; changed: boo
           email: official.defaultRole === 'support' ? SUPPORT_DEFAULT_EMAIL : '',
           role: official.defaultRole,
           subject: official.defaultSubject,
-          dtTurma: '',
-          teachingTurmas: [],
+          dtTurma: official.defaultDtTurma || '',
+          teachingTurmas: official.defaultDtTurma ? [official.defaultDtTurma] : [],
           isSupportLead: official.defaultRole === 'support',
         });
         changed = true;
       } else {
         if (!existing.subject && official.defaultSubject) {
           existing.subject = official.defaultSubject;
+          changed = true;
+        }
+        if (official.defaultDtTurma && !existing.dtTurma) {
+          existing.dtTurma = official.defaultDtTurma;
+          if (!Array.isArray(existing.teachingTurmas)) {
+            existing.teachingTurmas = [official.defaultDtTurma];
+          } else if (!existing.teachingTurmas.includes(official.defaultDtTurma)) {
+            existing.teachingTurmas.push(official.defaultDtTurma);
+          }
           changed = true;
         }
       }

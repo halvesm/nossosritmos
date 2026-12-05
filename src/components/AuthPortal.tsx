@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Plus, X } from 'lucide-react';
+import { AmbientBackdrop } from './AmbientBackdrop.tsx';
+import { BrandLogoMark } from './BrandLogo.tsx';
 import {
   TURMA_COURSES,
   findEnrolledStudent,
@@ -8,10 +10,10 @@ import {
 import {
   COLLABORATION_PREFERENCES,
   MANAGEMENT_ROLES,
-  SKILLS,
   SUBJECTS,
   TURMAS,
 } from '../constants/schoolData.ts';
+import { SkillSectionsPicker } from './SkillSectionsPicker.tsx';
 import { OFFICIAL_STAFF_2026, findOfficialStaffByName } from '../constants/staff2026.ts';
 import { apiRequest, setStoredToken } from '../lib/api.ts';
 import {
@@ -415,9 +417,13 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
   // --- STEP 1: Minimalist Welcome ---
   if (step === 'intro') {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6EFEA] px-5 py-12 text-[#2B141A]">
-        <div className="mx-auto w-full max-w-md text-center">
-          <h1 className="font-display text-5xl font-bold tracking-tight text-[#6B1D2F] sm:text-6xl">
+      <div className="relative isolate flex min-h-screen flex-col items-center justify-center px-5 py-12 text-[#2B141A]">
+        <AmbientBackdrop profile="guest" page="intro" />
+        <div className="mx-auto w-full max-w-md rounded-3xl border border-[#E8D8D3]/80 bg-white/75 p-7 text-center shadow-xs backdrop-blur-sm sm:p-9">
+          <div className="mx-auto mb-5 flex justify-center">
+            <BrandLogoMark className="h-20 w-20" />
+          </div>
+          <h1 className="font-brand text-5xl font-bold tracking-tight text-[#6B1D2F] sm:text-6xl">
             Nossos Ritmos
           </h1>
           <div className="mx-auto my-5 h-px w-16 bg-[#D8BFC4]" />
@@ -481,7 +487,8 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
     const isLockedStudent = googlePending.lockedRole === 'student';
 
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6EFEA] px-4 py-8 text-[#2B141A]">
+      <div className="relative isolate flex min-h-screen flex-col items-center justify-center px-4 py-8 text-[#2B141A]">
+        <AmbientBackdrop profile="guest" page="google-onboarding" />
         <div className="w-full max-w-[470px]">
           <div className="mb-5 flex items-center justify-between">
             <button
@@ -496,8 +503,9 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Voltar</span>
             </button>
-            <span className="font-display text-lg font-bold text-[#6B1D2F]">
-              Nossos Ritmos
+            <span className="inline-flex items-center gap-2 font-brand text-lg font-bold text-[#6B1D2F]">
+              <BrandLogoMark className="h-7 w-7" />
+              <span>Nossos Ritmos</span>
             </span>
             <span className="text-[11px] font-medium text-[#6E5057]">EEEP Adriano Nobre</span>
           </div>
@@ -760,7 +768,8 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
 
   // --- STEP 2: Minimalist Login / Cadastro ---
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6EFEA] px-4 py-8 text-[#2B141A]">
+    <div className="relative isolate flex min-h-screen flex-col items-center justify-center px-4 py-8 text-[#2B141A]">
+      <AmbientBackdrop profile="guest" page="auth" />
       <div className="w-full max-w-[470px]">
         <div className="mb-5 flex items-center justify-between">
           <button
@@ -774,7 +783,10 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Início</span>
           </button>
-          <span className="font-display text-lg font-bold text-[#6B1D2F]">Nossos Ritmos</span>
+          <span className="inline-flex items-center gap-2 font-brand text-lg font-bold text-[#6B1D2F]">
+            <BrandLogoMark className="h-7 w-7" />
+            <span>Nossos Ritmos</span>
+          </span>
           <span className="text-[11px] font-medium text-[#6E5057]">EEEP Adriano Nobre</span>
         </div>
 
@@ -1053,9 +1065,10 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
               id="auth-password"
               type="password"
               required
+              minLength={mode === 'register' ? 6 : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Senha"
+              placeholder={mode === 'register' ? 'Senha (mín. 6 caracteres)' : 'Senha'}
               aria-label="Senha"
               className="w-full rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3.5 py-2.5 text-sm text-[#2B141A] placeholder:text-[#9A7F85] focus:border-[#6B1D2F] focus:bg-white focus:outline-none"
             />
@@ -1063,26 +1076,11 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
             {mode === 'register' && effectiveRole === 'student' && (
               <div className="space-y-3 rounded-2xl border border-[#E8D8D3] bg-[#FBF8F6] p-3.5">
                 <p className="text-xs font-semibold text-[#2B141A]">Habilidades</p>
-                <div className="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
-                  {SKILLS.map((skill) => {
-                    const selected = skills.includes(skill.id);
-                    return (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        onClick={() => toggleSkill(skill.id)}
-                        className={`flex items-center justify-between rounded-xl border px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
-                          selected
-                            ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#6B1D2F]'
-                            : 'border-[#E8D8D3] bg-white text-[#5A343E]'
-                        }`}
-                      >
-                        <span className="truncate">{skill.shortLabel}</span>
-                        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#6B1D2F]" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SkillSectionsPicker
+                  selected={skills}
+                  onToggle={toggleSkill}
+                  variant="compact"
+                />
 
                 <div className="flex gap-1.5">
                   <input

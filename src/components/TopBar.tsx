@@ -6,6 +6,7 @@ import {
   HeartHandshake,
   LayoutGrid,
   LogOut,
+  MessageSquare,
   Plus,
   Send,
   ShieldAlert,
@@ -18,11 +19,13 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { DirectorNotice, RedAlert, UserProfile } from '../types.ts';
+import { BrandLogoMark } from './BrandLogo.tsx';
 
 export type AppTab =
   | 'inicio'
   | 'sorteio'
   | 'diretor-turma'
+  | 'mensagens'
   | 'perfil'
   | 'ritmo'
   | 'habilidades'
@@ -61,11 +64,12 @@ export function getNavSectionsForUser(user: UserProfile): NavSections {
         : []),
       {
         id: 'ritmo',
-        label: 'Situação Emocional',
-        shortLabel: 'Emocional',
+        label: 'Ritmos',
+        shortLabel: 'Ritmos',
         icon: TrendingUp,
       },
       { id: 'sorteio', label: 'Sorteio', shortLabel: 'Sorteio', icon: Shuffle },
+      { id: 'mensagens', label: 'Mensagens', shortLabel: 'Mensagens', icon: MessageSquare },
     ];
     const secondary: NavItem[] = [
       { id: 'perfil', label: 'Perfil', shortLabel: 'Perfil', icon: User },
@@ -73,7 +77,7 @@ export function getNavSectionsForUser(user: UserProfile): NavSections {
     return {
       primary,
       secondary,
-      mobileBottom: [...primary, ...secondary],
+      mobileBottom: primary.length >= 5 ? primary : [...primary, ...secondary],
     };
   }
 
@@ -85,17 +89,17 @@ export function getNavSectionsForUser(user: UserProfile): NavSections {
         ? [
             {
               id: 'alerta' as AppTab,
-              label: 'Alerta Vermelho',
-              shortLabel: 'Alertas',
-              icon: ShieldAlert,
+              label: 'Rede de Apoio',
+              shortLabel: 'Apoio',
+              icon: HeartHandshake,
               isAlert: true,
             },
           ]
         : []),
       {
         id: 'ritmo',
-        label: 'Situação Emocional',
-        shortLabel: 'Emocional',
+        label: 'Ritmos',
+        shortLabel: 'Ritmos',
         icon: TrendingUp,
       },
       {
@@ -104,6 +108,12 @@ export function getNavSectionsForUser(user: UserProfile): NavSections {
         shortLabel: 'Turmas',
         icon: Users,
       },
+      {
+        id: 'mensagens',
+        label: 'Mensagens',
+        shortLabel: 'Mensagens',
+        icon: MessageSquare,
+      },
     ];
     const secondary: NavItem[] = [
       { id: 'perfil', label: 'Perfil', shortLabel: 'Perfil', icon: User },
@@ -111,11 +121,11 @@ export function getNavSectionsForUser(user: UserProfile): NavSections {
     return {
       primary,
       secondary,
-      mobileBottom: [...primary, ...secondary],
+      mobileBottom: primary.length >= 5 ? primary : [...primary, ...secondary],
     };
   }
 
-  // Student — Rede de Apoio visible ONLY here; Sorteio removed
+  // Student — Mensagens (somente recebimento) + Rede de Apoio unificada
   const primary: NavItem[] = [
     {
       id: 'ritmo',
@@ -136,17 +146,17 @@ export function getNavSectionsForUser(user: UserProfile): NavSections {
       icon: Users,
     },
     {
-      id: 'alerta',
-      label: 'Alerta Vermelho',
-      shortLabel: 'Alerta',
-      icon: ShieldAlert,
-      isAlert: true,
+      id: 'mensagens',
+      label: 'Mensagens',
+      shortLabel: 'Mensagens',
+      icon: MessageSquare,
     },
     {
       id: 'rede-apoio',
       label: 'Rede de Apoio',
       shortLabel: 'Apoio',
       icon: HeartHandshake,
+      isAlert: true,
     },
   ];
   const secondary: NavItem[] = [
@@ -215,12 +225,7 @@ export function TopBar({
   alertBadgeCount = 0,
   refreshSignal = 0,
 }: TopBarProps) {
-  const homeTab: AppTab =
-    user.role === 'student'
-      ? 'ritmo'
-      : user.role === 'management' && user.isSupportCoordinator
-        ? 'alerta'
-        : 'inicio';
+  const homeTab: AppTab = user.role === 'student' ? 'ritmo' : 'inicio';
 
   const roleSummary =
     user.role === 'teacher'
@@ -344,29 +349,27 @@ export function TopBar({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-[#E8D8D3] bg-white/95 backdrop-blur-md">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <header className="sticky top-0 z-30 w-full border-b border-[#E8D8D3] bg-white/92 backdrop-blur-md">
+      <div className="mx-auto flex w-full max-w-6xl flex-nowrap items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
         {/* Brand */}
         <button
           type="button"
           onClick={() => onSelectTab(homeTab)}
-          className="flex shrink-0 items-center gap-3 text-left whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#6B1D2F]"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-[#6B1D2F] sm:flex-initial sm:gap-3"
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#6B1D2F] font-display text-sm font-bold tracking-tight text-white">
-            AN
-          </span>
-          <span>
-            <span className="block font-display text-lg font-bold leading-tight tracking-tight text-[#6B1D2F]">
+          <BrandLogoMark className="h-8 w-8 sm:h-10 sm:w-10" />
+          <span className="min-w-0">
+            <span className="block truncate font-brand text-[15px] font-bold leading-tight tracking-tight text-[#6B1D2F] sm:text-lg">
               Nossos Ritmos
             </span>
-            <span className="block text-[11px] font-medium text-[#6E5057]">
+            <span className="block truncate text-[10px] font-medium text-[#6E5057] sm:text-[11px]">
               EEEP Adriano Nobre
             </span>
           </span>
         </button>
 
-        {/* Right controls */}
-        <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+        {/* Right controls — sempre visíveis em uma única linha */}
+        <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:gap-2.5">
           {user.role === 'student' && (
             <button
               type="button"
@@ -386,23 +389,29 @@ export function TopBar({
             <button
               type="button"
               onClick={() => onSelectTab('alerta')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] px-2.5 py-1.5 text-xs font-semibold text-[#9B1C1C] transition-colors hover:bg-[#FCE7EA] whitespace-nowrap"
+              aria-label={`${alertBadgeCount} alerta${alertBadgeCount === 1 ? '' : 's'}`}
+              title={`${alertBadgeCount} alerta${alertBadgeCount === 1 ? '' : 's'}`}
+              className="inline-flex h-8 items-center gap-1 rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] px-2 text-xs font-semibold text-[#9B1C1C] transition-colors hover:bg-[#FCE7EA] whitespace-nowrap sm:h-9 sm:gap-1.5 sm:px-2.5"
             >
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
               <span className="tabular-nums">
-                {alertBadgeCount} alerta{alertBadgeCount === 1 ? '' : 's'}
+                {alertBadgeCount}
+                <span className="hidden sm:inline">
+                  {' '}
+                  alerta{alertBadgeCount === 1 ? '' : 's'}
+                </span>
               </span>
             </button>
           )}
 
           {/* Sininho de Notificações */}
-          <div ref={bellWrapperRef} className="relative">
+          <div ref={bellWrapperRef} className="relative shrink-0">
             <button
               type="button"
               onClick={toggleBell}
               aria-label="Notificações"
               aria-expanded={bellOpen}
-              className={`relative flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+              className={`relative flex h-8 w-8 items-center justify-center rounded-xl border transition-colors sm:h-9 sm:w-9 ${
                 bellOpen
                   ? 'border-[#6B1D2F] bg-[#FBF3F4] text-[#6B1D2F]'
                   : 'border-[#E8D8D3] bg-[#FBF8F6] text-[#45272F] hover:border-[#6B1D2F] hover:text-[#6B1D2F]'
@@ -484,11 +493,11 @@ export function TopBar({
                     </form>
                   )}
 
-                  {/* Milca Verônica: Red Alert notifications */}
-                  {isMilca && redAlerts.length > 0 && (
+                  {/* Red Alert notifications (Milca OR Student protocol updates) */}
+                  {(isMilca || user.role === 'student') && redAlerts.length > 0 && (
                     <div className="space-y-2">
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9B1C1C]">
-                        Alertas Vermelhos
+                        {isMilca ? 'Alertas Vermelhos' : 'Retornos · Alerta Vermelho'}
                       </p>
                       {redAlerts.slice(0, 6).map((alert) => (
                         <button
@@ -496,23 +505,27 @@ export function TopBar({
                           type="button"
                           onClick={() => {
                             setBellOpen(false);
-                            onSelectTab('alerta');
+                            onSelectTab(isMilca ? 'alerta' : 'perfil');
                           }}
                           className="w-full rounded-xl border border-[#E6B3BA] bg-[#FDF2F4] p-2.5 text-left transition-colors hover:bg-[#FCE7EA]"
                         >
                           <div className="flex items-center justify-between text-[11px] font-semibold text-[#9B1C1C]">
                             <span>
-                              {alert.protocol} · {alert.reporterTurma}
+                              {isMilca
+                                ? `${alert.protocol} · ${alert.reporterTurma}`
+                                : `${alert.protocol} · Retorno da Rede de Apoio`}
                             </span>
                             <span className="tabular-nums font-normal text-[#6E5057]">
-                              {new Date(alert.createdAt).toLocaleDateString('pt-BR')}
+                              {new Date(alert.updatedAt || alert.createdAt).toLocaleDateString('pt-BR')}
                             </span>
                           </div>
                           <p className="mt-0.5 text-xs font-bold text-[#2B141A]">
-                            {alert.reporterName}
+                            {isMilca ? alert.reporterName : alert.location}
                           </p>
                           <p className="mt-0.5 line-clamp-2 text-xs text-[#45272F]">
-                            {alert.description}
+                            {isMilca
+                              ? alert.description
+                              : alert.managementNote || 'Protocolo atualizado no seu histórico.'}
                           </p>
                         </button>
                       ))}
@@ -523,25 +536,39 @@ export function TopBar({
                   {notices.length > 0 ? (
                     <div className="divide-y divide-[#F3E9E5]">
                       {notices.map((n) => (
-                        <article key={n.id} className="py-2.5 first:pt-0 last:pb-0">
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            setBellOpen(false);
+                            onSelectTab('mensagens');
+                          }}
+                          className="w-full py-2.5 text-left transition-colors hover:bg-[#FBF8F6] first:pt-0 last:pb-0"
+                        >
                           <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#6B1D2F]">
                             <span>
-                              {n.scope === 'geral' ? 'Geral' : `DT · ${n.turma}`}
+                              {n.scope === 'geral'
+                                ? 'Geral'
+                                : n.scope === 'group'
+                                  ? `Grupo · ${n.groupMeta?.subject || n.turma}`
+                                  : n.scope === 'teacher'
+                                    ? `Professor · ${n.turma}`
+                                    : `DT · ${n.turma}`}
                             </span>
                             <span className="tabular-nums font-normal text-[#6E5057]">
                               {new Date(n.createdAt).toLocaleDateString('pt-BR')}
                             </span>
                           </div>
                           <h3 className="mt-0.5 text-xs font-bold text-[#2B141A]">{n.title}</h3>
-                          <p className="mt-0.5 text-xs leading-relaxed text-[#45272F]">
+                          <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-[#45272F]">
                             {n.message}
                           </p>
                           <p className="mt-1 text-[11px] text-[#6E5057]">{n.teacherName}</p>
-                        </article>
+                        </button>
                       ))}
                     </div>
                   ) : (
-                    (!isMilca || redAlerts.length === 0) && (
+                    ((!isMilca && user.role !== 'student') || redAlerts.length === 0) && (
                       <p className="py-6 text-center text-xs text-[#6E5057]">
                         Nenhuma notificação no momento.
                       </p>
@@ -556,9 +583,9 @@ export function TopBar({
             type="button"
             onClick={() => onSelectTab('perfil')}
             aria-label="Perfil"
-            className="inline-flex items-center gap-2 rounded-xl border border-transparent p-1 text-right transition-colors hover:border-[#E8D8D3] hover:bg-[#FBF8F6] sm:px-2"
+            className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-transparent p-0.5 text-right transition-colors hover:border-[#E8D8D3] hover:bg-[#FBF8F6] md:px-2 md:py-1"
           >
-            <div className="hidden text-right sm:block">
+            <div className="hidden text-right md:block">
               <p className="max-w-[140px] truncate text-xs font-semibold text-[#2B141A]">
                 {user.name.split(' ').slice(0, 2).join(' ')}
               </p>
@@ -572,9 +599,10 @@ export function TopBar({
           <button
             type="button"
             onClick={onLogout}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] px-3 py-1.5 text-xs font-semibold text-[#2B141A] transition-colors hover:border-[#6B1D2F] hover:text-[#6B1D2F] whitespace-nowrap shrink-0"
+            aria-label="Sair"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#E8D8D3] bg-[#FBF8F6] text-xs font-semibold text-[#2B141A] transition-colors hover:border-[#6B1D2F] hover:text-[#6B1D2F] whitespace-nowrap sm:h-9 sm:w-auto sm:px-3"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Sair</span>
           </button>
         </div>
@@ -637,7 +665,7 @@ export function SideNav({
   return (
     <aside aria-label="Menu lateral" className="hidden w-56 shrink-0 lg:block">
       <div className="sticky top-[80px] space-y-3">
-        <nav className="rounded-2xl border border-[#E8D8D3] bg-white p-2.5">
+        <nav className="rounded-2xl border border-[#E8D8D3] bg-white/92 p-2.5 backdrop-blur-xs">
           <div className="space-y-1">{sections.primary.map(renderItem)}</div>
           <div className="mt-2 border-t border-[#F3E9E5] pt-2 space-y-1">
             {sections.secondary.map(renderItem)}

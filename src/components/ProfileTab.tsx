@@ -1,16 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Award, Check, User } from 'lucide-react';
 import { TURMA_COURSES } from '../constants/enrolledStudents2026.ts';
 import { MANAGEMENT_ROLES, SUBJECTS, TURMAS } from '../constants/schoolData.ts';
 import { apiRequest } from '../lib/api.ts';
-import type { UserProfile } from '../types.ts';
+import type { RedAlert, UserProfile } from '../types.ts';
+import { StudentProtocolsSection } from './StudentSupportProtocols.tsx';
 
 interface ProfileTabProps {
   user: UserProfile;
   onUserUpdated: (user: UserProfile) => void;
+  onOpenSupportChannel?: () => void;
 }
 
-export function ProfileTab({ user, onUserUpdated }: ProfileTabProps) {
+export function ProfileTab({
+  user,
+  onUserUpdated,
+  onOpenSupportChannel,
+}: ProfileTabProps) {
   const [name, setName] = useState(user.name);
   const [photoError, setPhotoError] = useState(false);
   const [subjectSpecialty, setSubjectSpecialty] = useState(user.subjectSpecialty || '');
@@ -27,6 +33,18 @@ export function ProfileTab({ user, onUserUpdated }: ProfileTabProps) {
   const isStudent = user.role === 'student';
   const isTeacher = user.role === 'teacher';
   const isManagement = user.role === 'management';
+
+  const [studentAlerts, setStudentAlerts] = useState<RedAlert[]>([]);
+
+  useEffect(() => {
+    if (!isStudent) {
+      setStudentAlerts([]);
+      return;
+    }
+    apiRequest<{ alerts: RedAlert[] }>('/api/alerts')
+      .then((res) => setStudentAlerts(res.alerts || []))
+      .catch(() => {});
+  }, [isStudent, user.id]);
 
   const resolvedCourse =
     user.course || TURMA_COURSES[user.turma] || 'Ensino Médio Técnico';
@@ -327,6 +345,22 @@ export function ProfileTab({ user, onUserUpdated }: ProfileTabProps) {
           </div>
         </form>
       </div>
+
+      {isStudent && studentAlerts.length > 0 && (
+        <div className="rounded-2xl border border-[#E8D8D3] bg-white/95 p-5 sm:p-6">
+          <StudentProtocolsSection
+            alerts={studentAlerts}
+            onAlertUpdated={(updated) =>
+              setStudentAlerts((prev) =>
+                prev.map((a) => (a.id === updated.id ? updated : a))
+              )
+            }
+            title="Meus Protocolos · Canal de Ajuda"
+            allowReply
+            onOpenSupportChannel={onOpenSupportChannel}
+          />
+        </div>
+      )}
     </div>
   );
 }

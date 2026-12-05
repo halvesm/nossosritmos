@@ -1,11 +1,42 @@
 import type { AlertCategory, AlertStatus, CollaborationPreference, MoodId, SkillId } from '../types.ts';
 
+export type SkillPillarId = 'comunicacao' | 'producao' | 'analise' | 'articulacao';
+
+export interface SkillSectionDefinition {
+  id: SkillPillarId;
+  title: string;
+  subtitle: string;
+}
+
+export const SKILL_SECTIONS: SkillSectionDefinition[] = [
+  {
+    id: 'comunicacao',
+    title: 'Comunicação e Expressão',
+    subtitle: 'Fala em público, cena, idiomas e mediação de grupo.',
+  },
+  {
+    id: 'producao',
+    title: 'Criação e Produção Digital',
+    subtitle: 'Escrita, design visual, vídeo, foto e tecnologia.',
+  },
+  {
+    id: 'analise',
+    title: 'Pesquisa e Análise Prática',
+    subtitle: 'Lógica, síntese de fontes e experimentação prática.',
+  },
+  {
+    id: 'articulacao',
+    title: 'Organização e Liderança',
+    subtitle: 'Gestão de prazos, divisão de tarefas e articulação.',
+  },
+];
+
 export interface SkillDefinition {
   id: SkillId;
   label: string;
   shortLabel: string;
   description: string;
-  pillar: 'comunicacao' | 'producao' | 'analise' | 'articulacao';
+  pillar: SkillPillarId;
 }
 
 export const SKILLS: SkillDefinition[] = [

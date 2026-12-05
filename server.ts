@@ -25,14 +25,16 @@ import {
   getEnrolledStudentsByTurma,
   normalizeStudentName,
 } from './src/constants/enrolledStudents2026.ts';
-import { TURMAS } from './src/constants/schoolData.ts';
+import { MOODS, TURMAS } from './src/constants/schoolData.ts';
 import {
   SUPPORT_DEFAULT_EMAIL,
   SUPPORT_LEAD_NAME,
   findOfficialStaffByName,
 } from './src/constants/staff2026.ts';
 import type {
+  AlertCalendarDay,
   AlertCategory,
+  AlertMessage,
   AlertStatus,
   CollaborationPreference,
   DirectorNotice,
@@ -45,10 +47,13 @@ import type {
   SchoolMoodAggregate,
   SkillId,
   StaffDirectoryEntry,
+  StudentRosterItem,
   TeacherDayNote,
+  TeamFeedbackRating,
   TurmaAlertSummary,
   TurmaDailyMoodSummary,
   TurmaOverviewItem,
+  TurmaRhythmPreview,
   TurmaTeacherItem,
   UserRole,
 } from './src/types.ts';
@@ -423,11 +428,14 @@ async function startServer() {
         resolvedSubject =
           'subject' in matchedStaff ? matchedStaff.subject : matchedStaff.defaultSubject;
       }
-      if (!resolvedDtTurma && matchedStaff && 'dtTurma' in matchedStaff && matchedStaff.dtTurma) {
-        if (TURMAS.includes(matchedStaff.dtTurma)) {
-          resolvedDtTurma = matchedStaff.dtTurma;
-          if (!resolvedTeachingTurmas.includes(matchedStaff.dtTurma)) {
-            resolvedTeachingTurmas.push(matchedStaff.dtTurma);
+      if (!resolvedDtTurma && matchedStaff) {
+        const staffDt =
+          ('dtTurma' in matchedStaff ? matchedStaff.dtTurma : undefined) ||
+          ('defaultDtTurma' in matchedStaff ? matchedStaff.defaultDtTurma : undefined);
+        if (staffDt && TURMAS.includes(staffDt)) {
+          resolvedDtTurma = staffDt;
+          if (!resolvedTeachingTurmas.includes(staffDt)) {
+            resolvedTeachingTurmas.push(staffDt);
           }
         }
       }
@@ -960,6 +968,17 @@ async function startServer() {
         resolvedSubject =
           'subject' in matchedStaff ? matchedStaff.subject : matchedStaff.defaultSubject;
       }
+      if (!resolvedDtTurma && matchedStaff) {
+        const staffDt =
+          ('dtTurma' in matchedStaff ? matchedStaff.dtTurma : undefined) ||
+          ('defaultDtTurma' in matchedStaff ? matchedStaff.defaultDtTurma : undefined);
+        if (staffDt && TURMAS.includes(staffDt)) {
+          resolvedDtTurma = staffDt;
+          if (!resolvedTeachingTurmas.includes(staffDt)) {
+            resolvedTeachingTurmas.push(staffDt);
+          }
+        }
+      }
       cleanTurma = resolvedDtTurma || resolvedTeachingTurmas[0] || cleanTurma;
     }
 
@@ -1108,8 +1127,34 @@ async function startServer() {
   app.put('/api/profile/skills', requireAuth, updateProfileHandler);
   app.put('/api/profile', requireAuth, updateProfileHandler);
 
+  function getFullTurmaPool(db: ReturnType<typeof readDb>, turma: string): StudentRosterItem[] {
+    const registered = db.users
+      .filter((u) => isStudentOrLeader(u.role) && u.turma === turma)
+      .map(toStudentRosterItem);
+    const byNormalizedName = new Set(registered.map((st) => normalizeStudentName(st.name)));
+    const merged: StudentRosterItem[] = [...registered];
+    for (const e of getEnrolledStudentsByTurma(turma)) {
+      if (!byNormalizedName.has(normalizeStudentName(e.name))) {
+        merged.push({
+          id: `enrolled_${e.turma}_${e.number}`,
+          name: e.name,
+          role: 'student',
+          isLeader: false,
+          turma: e.turma,
+          course: e.course,
+          skills: [],
+          customSkills: [],
+          preference: 'equilibrado',
+          bio: '',
+        });
+      }
+    }
+    return merged.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }
+
   app.get('/api/students', requireAuth, (req: AuthenticatedRequest, res) => {
     const requestedTurma = typeof req.query.turma === 'string' ? req.query.turma : '';
+    const includeEnrolled = req.query.includeEnrolled === 'true';
     const user = req.authUser!;
     const db = readDb();
 
@@ -1128,12 +1173,21 @@ async function startServer() {
         res.status(403).json({ error: 'Você só tem acesso às turmas em que dá aula.' });
         return;
       }
+      if (includeEnrolled && requestedTurma) {
+        res.json({ students: getFullTurmaPool(db, requestedTurma) });
+        return;
+      }
       const allowedSet = new Set(requestedTurma ? [requestedTurma] : allowed);
       const students = db.users
         .filter((u) => isStudentOrLeader(u.role) && allowedSet.has(u.turma))
         .map(toStudentRosterItem)
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
       res.json({ students });
+      return;
+    }
+
+    if (includeEnrolled && requestedTurma) {
+      res.json({ students: getFullTurmaPool(db, requestedTurma) });
       return;
     }
 
@@ -1278,6 +1332,46 @@ async function startServer() {
       const activeAlertsCount = canSeeAlertCount
         ? db.alerts.filter((a) => a.reporterTurma === turma && a.status !== 'resolvido').length
         : 0;
+
+      let rhythmSummary: TurmaRhythmPreview | undefined;
+      if (isStaff(user.role)) {
+        const memberIds = new Set(members.map((m) => m.id));
+        const turmaMoods = db.moods.filter((m) => memberIds.has(m.userId));
+        if (turmaMoods.length === 0) {
+          rhythmSummary = {
+            totalEntries: 0,
+            dominantMoodId: null,
+            dominantMoodLabel: null,
+            dominantMoodPercent: 0,
+            polarity: null,
+            summaryText: 'Sem registros emocionais',
+          };
+        } else {
+          const counts = new Map<MoodId, number>();
+          for (const entry of turmaMoods) {
+            counts.set(entry.mood, (counts.get(entry.mood) ?? 0) + 1);
+          }
+          let topMood = MOODS[0];
+          let topCount = 0;
+          for (const m of MOODS) {
+            const c = counts.get(m.id) ?? 0;
+            if (c > topCount) {
+              topCount = c;
+              topMood = m;
+            }
+          }
+          const pct = Math.round((topCount / turmaMoods.length) * 100);
+          rhythmSummary = {
+            totalEntries: turmaMoods.length,
+            dominantMoodId: topMood.id,
+            dominantMoodLabel: topMood.shortLabel,
+            dominantMoodPercent: pct,
+            polarity: topMood.polarity,
+            summaryText: `${topMood.shortLabel} (${pct}%)`,
+          };
+        }
+      }
+
       return {
         turma,
         course: TURMA_COURSES[turma] || '',
@@ -1286,20 +1380,22 @@ async function startServer() {
         leaderName: leader ? leader.name : null,
         directorName,
         activeAlertsCount,
+        rhythmSummary,
       };
     });
     res.json({ overview });
   });
 
-  // --- Support Network (Milca Verônica) & Institutional Staff Directory ---
+  // --- Support Network & Institutional Staff Directory ---
   app.get('/api/support-config', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = readDb();
+    const isMilca = isSupportCoordinatorUser(req.authUser!, db.supportConfig.supportEmail);
     res.json({
       supportConfig: {
         supportName: db.supportConfig.supportName,
-        supportEmail: db.supportConfig.supportEmail || SUPPORT_DEFAULT_EMAIL,
+        supportEmail: isMilca ? db.supportConfig.supportEmail || SUPPORT_DEFAULT_EMAIL : '',
       },
-      coordinatorName: SUPPORT_LEAD_NAME,
+      coordinatorName: isMilca ? SUPPORT_LEAD_NAME : 'Coordenação de Acolhimento',
     });
   });
 
@@ -1540,7 +1636,25 @@ async function startServer() {
       ? [...db.alerts]
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
           .slice(0, 20)
-      : [];
+      : isStudentOrLeader(user.role)
+        ? db.alerts
+            .filter(
+              (a) =>
+                a.reporterId === user.id &&
+                (Boolean(a.managementNote?.trim()) ||
+                  (Array.isArray(a.messages) &&
+                    a.messages.some((m) => m.senderRole === 'support')) ||
+                  a.status !== 'recebido')
+            )
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 10)
+            .map((a) => ({
+              ...a,
+              supportTargetEmail: '',
+              formattedSupportMessage: '',
+              emailDeliveryNote: '',
+            }))
+        : [];
 
     res.json({ notices, redAlerts });
   });
@@ -1972,7 +2086,7 @@ async function startServer() {
     const allowedSet = new Set(requestedTurma ? [requestedTurma] : allowedTurmas);
     const db = readDb();
     const draws = db.draws
-      .filter((d) => allowedSet.has(d.turma))
+      .filter((d) => allowedSet.has(d.turma) && d.createdById === user.id)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({ draws });
   });
@@ -2000,9 +2114,7 @@ async function startServer() {
         : user.subjectSpecialty || 'Trabalho em grupo';
 
     const db = readDb();
-    let pool = db.users
-      .filter((u) => isStudentOrLeader(u.role) && u.turma === cleanTurma)
-      .map(toStudentRosterItem);
+    let pool = getFullTurmaPool(db, cleanTurma);
 
     if (Array.isArray(studentIds) && studentIds.length > 0) {
       const allowedIds = new Set(studentIds.filter((id): id is string => typeof id === 'string'));
@@ -2069,6 +2181,64 @@ async function startServer() {
     res.status(201).json({ draw: record });
   });
 
+  const VALID_TEAM_FEEDBACK = new Set<TeamFeedbackRating>([
+    'worked',
+    'partial',
+    'did_not_work',
+  ]);
+
+  app.patch(
+    '/api/draws/:drawId/teams/:teamNumber/feedback',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const user = req.authUser!;
+      if (user.role !== 'teacher') {
+        res.status(403).json({ error: 'Apenas professores podem avaliar grupos.' });
+        return;
+      }
+
+      const db = readDb();
+      const draw = db.draws.find((d) => d.id === req.params.drawId);
+      if (!draw) {
+        res.status(404).json({ error: 'Sorteio não encontrado.' });
+        return;
+      }
+      if (draw.createdById !== user.id) {
+        res.status(403).json({
+          error: 'Você só pode avaliar os grupos dos seus próprios sorteios.',
+        });
+        return;
+      }
+
+      const teamNumber = Number(req.params.teamNumber);
+      const team = draw.teams.find((t) => t.teamNumber === teamNumber);
+      if (!team) {
+        res.status(404).json({ error: 'Grupo não encontrado neste sorteio.' });
+        return;
+      }
+
+      const { rating, note } = req.body ?? {};
+      if (rating === null) {
+        delete team.feedback;
+      } else if (
+        typeof rating === 'string' &&
+        VALID_TEAM_FEEDBACK.has(rating as TeamFeedbackRating)
+      ) {
+        team.feedback = {
+          rating: rating as TeamFeedbackRating,
+          note: typeof note === 'string' && note.trim() ? note.trim().slice(0, 200) : undefined,
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        res.status(400).json({ error: 'Avaliação de grupo inválida.' });
+        return;
+      }
+
+      writeDb(db);
+      res.json({ draw });
+    }
+  );
+
   // --- Alerta Vermelho Routes (Exclusivo para Coordenadora Milca Verônica) ---
   app.get('/api/alerts/summary', requireAuth, (req: AuthenticatedRequest, res) => {
     if (!isStaff(req.authUser!.role)) {
@@ -2098,6 +2268,86 @@ async function startServer() {
     });
   });
 
+  function sanitizeAlertForStudent(alert: RedAlert): RedAlert {
+    const hasSupportReply =
+      Boolean(alert.managementNote?.trim()) ||
+      (Array.isArray(alert.messages) &&
+        alert.messages.some((m) => m.senderRole === 'support'));
+    return {
+      ...alert,
+      supportTargetEmail: '',
+      formattedSupportMessage: '',
+      emailDeliveryNote: hasSupportReply
+        ? 'Em acompanhamento direto neste canal pela Rede de Apoio Escolar.'
+        : 'Protocolo registrado com sigilo para atendimento da Rede de Apoio Escolar.',
+    };
+  }
+
+  app.get('/api/alerts/calendar', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = readDb();
+    const user = req.authUser!;
+    const isMilca = isSupportCoordinatorUser(user, db.supportConfig.supportEmail);
+    const isDt = user.role === 'teacher' && Boolean(user.dtTurma);
+
+    if (!isMilca && !isDt) {
+      res.status(403).json({
+        error: 'Acesso restrito ao Diretor de Turma e à Rede de Apoio Escolar.',
+      });
+      return;
+    }
+
+    const requestedTurma =
+      typeof req.query.turma === 'string' ? req.query.turma.trim() : '';
+    if (!isMilca && requestedTurma && requestedTurma !== user.dtTurma) {
+      res.status(403).json({
+        error: 'Você só pode consultar o calendário da sua própria turma de Diretoria.',
+      });
+      return;
+    }
+
+    const effectiveTurma = isMilca ? requestedTurma : user.dtTurma || '';
+    const scopedAlerts = db.alerts.filter(
+      (a) => !effectiveTurma || a.reporterTurma === effectiveTurma
+    );
+
+    const dayMap = new Map<string, AlertCalendarDay>();
+    for (const a of scopedAlerts) {
+      const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(a.incidentDate)
+        ? a.incidentDate
+        : a.createdAt.slice(0, 10);
+      const day = dayMap.get(dateKey) ?? {
+        date: dateKey,
+        count: 0,
+        openCount: 0,
+        resolvedCount: 0,
+        ...(isMilca ? { byTurma: {} } : {}),
+      };
+      day.count += 1;
+      if (a.status === 'resolvido') {
+        day.resolvedCount += 1;
+      } else {
+        day.openCount += 1;
+      }
+      if (isMilca && day.byTurma) {
+        day.byTurma[a.reporterTurma] = (day.byTurma[a.reporterTurma] ?? 0) + 1;
+      }
+      dayMap.set(dateKey, day);
+    }
+
+    const days = Array.from(dayMap.values()).sort((a, b) =>
+      b.date.localeCompare(a.date)
+    );
+
+    res.json({
+      isCoordinator: isMilca,
+      turma: effectiveTurma,
+      days,
+      alerts: isMilca
+        ? [...scopedAlerts].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        : [],
+    });
+  });
+
   app.get('/api/alerts', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = readDb();
     const user = req.authUser!;
@@ -2105,7 +2355,8 @@ async function startServer() {
     if (isStudentOrLeader(user.role)) {
       const mine = db.alerts
         .filter((a) => a.reporterId === user.id)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(sanitizeAlertForStudent);
       res.json({ alerts: mine });
       return;
     }
@@ -2198,13 +2449,14 @@ async function startServer() {
       emailDeliveryNote: delivery.note,
       status: 'recebido',
       managementNote: '',
+      messages: [],
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
     db.alerts.unshift(alert);
     writeDb(db);
-    res.status(201).json({ alert });
+    res.status(201).json({ alert: sanitizeAlertForStudent(alert) });
   });
 
   app.patch('/api/alerts/:id', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -2221,16 +2473,102 @@ async function startServer() {
       res.status(404).json({ error: 'Relato não encontrado.' });
       return;
     }
+    const nowIso = new Date().toISOString();
+    const previousNote = (alert.managementNote || '').trim();
+    if (!Array.isArray(alert.messages)) {
+      alert.messages = [];
+    }
+    if (previousNote && alert.messages.length === 0) {
+      alert.messages.push({
+        id: `msg_legacy_${alert.id}`,
+        senderRole: 'support',
+        senderName: 'Rede de Apoio Escolar',
+        body: previousNote,
+        createdAt: alert.updatedAt || alert.createdAt,
+      });
+    }
     if (typeof status === 'string' && VALID_ALERT_STATUSES.has(status as AlertStatus)) {
       alert.status = status as AlertStatus;
     }
     if (typeof managementNote === 'string') {
-      alert.managementNote = managementNote.trim().slice(0, 1000);
+      const cleanNote = managementNote.trim().slice(0, 1000);
+      alert.managementNote = cleanNote;
+      const lastSupportMsg = [...alert.messages]
+        .reverse()
+        .find((m) => m.senderRole === 'support');
+      if (cleanNote && (!lastSupportMsg || lastSupportMsg.body !== cleanNote)) {
+        const msg: AlertMessage = {
+          id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          senderRole: 'support',
+          senderName: 'Rede de Apoio Escolar',
+          body: cleanNote,
+          createdAt: nowIso,
+        };
+        alert.messages.push(msg);
+      }
     }
     alert.updatedByName = req.authUser!.name;
-    alert.updatedAt = new Date().toISOString();
+    alert.updatedAt = nowIso;
     writeDb(db);
     res.json({ alert });
+  });
+
+  app.post('/api/alerts/:id/messages', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = readDb();
+    const user = req.authUser!;
+    const isMilca = isSupportCoordinatorUser(user, db.supportConfig.supportEmail);
+    const alert = db.alerts.find((a) => a.id === req.params.id);
+    if (!alert) {
+      res.status(404).json({ error: 'Protocolo não encontrado.' });
+      return;
+    }
+    const isOwnerStudent = isStudentOrLeader(user.role) && alert.reporterId === user.id;
+    if (!isMilca && !isOwnerStudent) {
+      res.status(403).json({ error: 'Acesso não autorizado a este protocolo.' });
+      return;
+    }
+    const { body, status } = req.body ?? {};
+    if (typeof body !== 'string' || body.trim().length < 2) {
+      res.status(400).json({ error: 'Escreva uma mensagem com pelo menos 2 caracteres.' });
+      return;
+    }
+    const cleanBody = body.trim().slice(0, 1000);
+    const nowIso = new Date().toISOString();
+    if (!Array.isArray(alert.messages)) {
+      alert.messages = [];
+    }
+    if (alert.managementNote?.trim() && alert.messages.length === 0) {
+      alert.messages.push({
+        id: `msg_legacy_${alert.id}`,
+        senderRole: 'support',
+        senderName: 'Rede de Apoio Escolar',
+        body: alert.managementNote.trim(),
+        createdAt: alert.updatedAt || alert.createdAt,
+      });
+    }
+    const msg: AlertMessage = {
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      senderRole: isMilca ? 'support' : 'student',
+      senderName: isMilca ? 'Rede de Apoio Escolar' : alert.reporterName,
+      body: cleanBody,
+      createdAt: nowIso,
+    };
+    alert.messages.push(msg);
+
+    if (isMilca) {
+      alert.managementNote = cleanBody;
+      alert.updatedByName = user.name;
+      if (typeof status === 'string' && VALID_ALERT_STATUSES.has(status as AlertStatus)) {
+        alert.status = status as AlertStatus;
+      } else if (alert.status === 'recebido') {
+        alert.status = 'em_acolhimento';
+      }
+    }
+    alert.updatedAt = nowIso;
+    writeDb(db);
+    res.status(201).json({
+      alert: isMilca ? alert : sanitizeAlertForStudent(alert),
+    });
   });
 
   // --- Vite Dev / Production Static Handling ---

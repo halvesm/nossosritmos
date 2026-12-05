@@ -9,6 +9,7 @@ import type {
   UserProfile,
 } from '../types.ts';
 import { MoodSticker } from './MoodSticker.tsx';
+import { MoodWheel, getDominantMoodSummary } from './MoodWheel.tsx';
 
 interface MoodCalendarTabProps {
   user: UserProfile;
@@ -225,14 +226,25 @@ export function MoodCalendarTab({ user }: MoodCalendarTabProps) {
     }
   };
 
-  // --- STAFF VIEW (Teachers & Management): Anonymous Emotional Situation ONLY (NO personal thermometer, NO stickers) ---
+  // --- STAFF VIEW (Teachers & Management): Ritmos da Turma (Anonymous Emotional Rhythm) ---
   if (isStaff) {
+    const dominantMood = aggregate
+      ? getDominantMoodSummary(aggregate.byMood, aggregate.totalEntries)
+      : null;
+
     return (
       <div className="space-y-6">
         <div className="flex flex-col justify-between gap-3 border-b border-[#E8D8D3] pb-4 sm:flex-row sm:items-end">
-          <h1 className="font-display text-2xl font-bold text-[#2B141A] sm:text-3xl">
-            Situação Emocional
-          </h1>
+          <div>
+            <h1 className="font-display text-2xl font-bold text-[#2B141A] sm:text-3xl">
+              Ritmos
+            </h1>
+            <p className="mt-0.5 text-xs text-[#6E5057]">
+              {user.role === 'teacher'
+                ? 'Acompanhe o ritmo emocional das suas turmas de forma anônima.'
+                : 'Panorama anônimo dos ritmos emocionais registrados nas turmas.'}
+            </p>
+          </div>
 
           <div className="flex items-center gap-2">
             <select
@@ -255,67 +267,126 @@ export function MoodCalendarTab({ user }: MoodCalendarTabProps) {
         </div>
 
         {loading || !aggregate ? (
-          <div className="h-64 animate-pulse rounded-2xl bg-[#E8D8D3]/50" />
+          <div className="h-72 animate-pulse rounded-2xl bg-[#E8D8D3]/50" />
         ) : (
-          <section className="rounded-2xl border border-[#E8D8D3] bg-white p-5 sm:p-6">
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
-              <div className="space-y-3 md:col-span-7">
-                <p className="text-xs font-semibold text-[#6E5057]">
-                  <span className="tabular-nums font-bold text-[#2B141A]">
-                    {aggregate.totalEntries}
-                  </span>{' '}
-                  registros anônimos
-                </p>
-                {MOODS.map((m) => {
-                  const count = aggregate.byMood[m.id] ?? 0;
-                  const pct =
-                    aggregate.totalEntries === 0
-                      ? 0
-                      : Math.round((count / aggregate.totalEntries) * 100);
-                  return (
-                    <div key={m.id} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="flex items-center gap-2 font-medium text-[#2B141A]">
-                          <MoodSticker moodId={m.id} size="xs" />
-                          <span>{m.shortLabel}</span>
-                        </span>
-                        <span className="tabular-nums font-semibold text-[#6E5057]">
-                          {count} ({pct}%)
-                        </span>
-                      </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#F3E9E5]">
-                        <div
-                          className="h-full rounded-full transition-all"
-                          style={{ width: `${pct}%`, backgroundColor: m.colorHex }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+          <div className="space-y-6">
+            {/* Hero em destaque: Círculo grande do Ritmo da Turma */}
+            <section className="rounded-2xl border border-[#E8D8D3] bg-white/95 p-6 sm:p-8">
+              <div className="flex flex-col items-center gap-6 text-center lg:flex-row lg:justify-center lg:gap-12 lg:text-left">
+                <MoodWheel
+                  byMood={aggregate.byMood}
+                  totalEntries={aggregate.totalEntries}
+                  sizeClass="h-52 w-52 sm:h-60 sm:w-60"
+                  centerValueClass="text-3xl sm:text-4xl"
+                />
 
-              <div className="border-t border-[#F3E9E5] pt-4 md:col-span-5 md:border-t-0 md:border-l md:pl-6 md:pt-0">
-                <p className="mb-3 text-xs font-semibold text-[#6E5057]">Principais fatores</p>
-                {aggregate.topFactors.length === 0 ? (
-                  <p className="text-xs text-[#6E5057]">Sem dados ainda.</p>
-                ) : (
-                  <ul className="divide-y divide-[#F3E9E5]">
-                    {aggregate.topFactors.map((item) => (
-                      <li
-                        key={item.factor}
-                        className="flex items-center justify-between py-2 text-sm text-[#2B141A]"
-                      >
-                        <span>{item.factor}</span>
-                        <span className="tabular-nums font-mono text-xs font-semibold text-[#6B1D2F]">
-                          {item.count}x
+                <div className="w-full max-w-md space-y-4">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[#6B1D2F]">
+                      {turmaFilter ? `Turma ${turmaFilter}` : 'Consolidado das turmas'}
+                    </p>
+                    <h2 className="font-display mt-0.5 text-xl font-bold text-[#2B141A] sm:text-2xl">
+                      Ritmo emocional da turma
+                    </h2>
+                    <p className="mt-1 text-xs text-[#6E5057]">
+                      <span className="tabular-nums font-bold text-[#2B141A]">
+                        {aggregate.totalEntries}
+                      </span>{' '}
+                      registro{aggregate.totalEntries === 1 ? '' : 's'} anônimo
+                      {aggregate.totalEntries === 1 ? '' : 's'} acumulado
+                      {aggregate.totalEntries === 1 ? '' : 's'}
+                    </p>
+                  </div>
+
+                  {dominantMood ? (
+                    <div
+                      className={`rounded-2xl border p-4 ${dominantMood.primary.bgTintClass} ${dominantMood.primary.borderClass}`}
+                    >
+                      <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+                        Sensação predominante no momento
+                      </p>
+                      <div className="mt-1.5 flex items-center justify-center gap-2.5 lg:justify-start">
+                        <MoodSticker moodId={dominantMood.primary.id} size="sm" />
+                        <span
+                          className={`font-display text-lg font-bold ${dominantMood.primary.textClass}`}
+                        >
+                          {dominantMood.moods.map((m) => m.shortLabel).join(' · ')}
                         </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                      </div>
+                      <p
+                        className={`tabular-nums mt-1 text-xs font-semibold ${dominantMood.primary.textClass}`}
+                      >
+                        Média de {dominantMood.pct}% ({dominantMood.count} de{' '}
+                        {aggregate.totalEntries} respostas)
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-[#F3E9E5] bg-[#FBF8F6] px-4 py-3 text-xs text-[#6E5057]">
+                      Ainda não há registros emocionais no período selecionado.
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
+
+            {/* Detalhamento completo por sensação e principais fatores */}
+            <section className="rounded-2xl border border-[#E8D8D3] bg-white/95 p-5 sm:p-6">
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
+                <div className="space-y-3 md:col-span-7">
+                  <p className="text-xs font-semibold text-[#6E5057]">
+                    Distribuição por sensação
+                  </p>
+                  {MOODS.map((m) => {
+                    const count = aggregate.byMood[m.id] ?? 0;
+                    const pct =
+                      aggregate.totalEntries === 0
+                        ? 0
+                        : Math.round((count / aggregate.totalEntries) * 100);
+                    return (
+                      <div key={m.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="flex items-center gap-2 font-medium text-[#2B141A]">
+                            <MoodSticker moodId={m.id} size="xs" />
+                            <span>{m.shortLabel}</span>
+                          </span>
+                          <span className="tabular-nums font-semibold text-[#6E5057]">
+                            {count} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[#F3E9E5]">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{ width: `${pct}%`, backgroundColor: m.colorHex }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t border-[#F3E9E5] pt-4 md:col-span-5 md:border-t-0 md:border-l md:pl-6 md:pt-0">
+                  <p className="mb-3 text-xs font-semibold text-[#6E5057]">Principais fatores</p>
+                  {aggregate.topFactors.length === 0 ? (
+                    <p className="text-xs text-[#6E5057]">Sem dados ainda.</p>
+                  ) : (
+                    <ul className="divide-y divide-[#F3E9E5]">
+                      {aggregate.topFactors.map((item) => (
+                        <li
+                          key={item.factor}
+                          className="flex items-center justify-between py-2 text-sm text-[#2B141A]"
+                        >
+                          <span>{item.factor}</span>
+                          <span className="tabular-nums font-mono text-xs font-semibold text-[#6B1D2F]">
+                            {item.count}x
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
         )}
       </div>
     );

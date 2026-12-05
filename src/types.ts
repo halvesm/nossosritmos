@@ -143,17 +143,30 @@ export interface TeacherDayNote {
   createdAt: string;
 }
 
-export type NoticeAudience = 'students' | 'teachers' | 'both';
+export type NoticeAudience = 'students' | 'teachers' | 'dt' | 'both';
+
+export interface NoticeGroupMeta {
+  drawId?: string;
+  subject: string;
+  turma: string;
+  teamNumber: number;
+  teamName: string;
+  memberNames: string[];
+}
 
 export interface DirectorNotice {
   id: string;
   teacherId: string;
   teacherName: string;
+  senderRole?: UserRole;
+  senderSubject?: string;
   turma: string;
-  scope?: 'geral' | 'dt';
+  scope?: 'geral' | 'dt' | 'teacher' | 'group';
   targetAudience?: NoticeAudience;
   recipientIds?: string[];
   recipientNames?: string[];
+  publicTurmaKey?: string;
+  groupMeta?: NoticeGroupMeta;
   kind: 'aviso' | 'recado';
   title: string;
   message: string;
@@ -176,6 +189,15 @@ export interface TurmaDailyMoodSummary {
   badCount: number;
 }
 
+export interface TurmaRhythmPreview {
+  totalEntries: number;
+  dominantMoodId: MoodId | null;
+  dominantMoodLabel: string | null;
+  dominantMoodPercent: number;
+  polarity: 'good' | 'neutral' | 'bad' | null;
+  summaryText: string;
+}
+
 export interface TurmaOverviewItem {
   turma: string;
   course: string;
@@ -184,6 +206,7 @@ export interface TurmaOverviewItem {
   leaderName: string | null;
   directorName: string | null;
   activeAlertsCount: number;
+  rhythmSummary?: TurmaRhythmPreview;
 }
 
 export interface TurmaAlertSummary {
@@ -194,12 +217,22 @@ export interface TurmaAlertSummary {
   totalCount: number;
 }
 
+export type TeamFeedbackRating = 'worked' | 'partial' | 'did_not_work';
+
+export interface TeamFeedback {
+  rating: TeamFeedbackRating;
+  note?: string;
+  updatedAt: string;
+}
+
 export interface DrawnTeam {
   teamNumber: number;
   teamName: string;
   members: StudentRosterItem[];
   coveredSkills: SkillId[];
   complementaryPairsNote: string;
+  feedback?: TeamFeedback;
+  sharedAt?: string;
 }
 
 export interface TeamDraw {
@@ -217,6 +250,22 @@ export interface TeamDraw {
     avgSkillCoverage: number;
     totalSkillsPossible: number;
   };
+}
+
+export interface AlertMessage {
+  id: string;
+  senderRole: 'student' | 'support';
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface AlertCalendarDay {
+  date: string;
+  count: number;
+  openCount: number;
+  resolvedCount: number;
+  byTurma?: Record<string, number>;
 }
 
 export interface RedAlert {
@@ -237,6 +286,7 @@ export interface RedAlert {
   emailDeliveryNote?: string;
   status: AlertStatus;
   managementNote: string;
+  messages?: AlertMessage[];
   updatedByName?: string;
   createdAt: string;
   updatedAt: string;

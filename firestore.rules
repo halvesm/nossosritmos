@@ -1,0 +1,948 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — "Nossos Ritmos" (EEEP Adriano Nobre)
+// ===============================================================
+//
+// Collection: users/{uid}
+//   Document ID: Firebase Auth UID (or synthetic 'stu_*' pre-registered by staff)
+//   Fields:
+//     - id: string (optional, immutable, 1..128)
+//     - name: string (required, 2..80)
+//     - email: string (required, immutable on owner update, valid email, 4..120)
+//     - role: string (required, enum: 'student' | 'teacher' | 'management'; locked to 'student' for @aluno.ce.gov.br)
+//     - isLeader: bool (optional; writable only by management, coordinator, or turma DT)
+//     - isSupportCoordinator: bool (optional; true only if isCoordinator())
+//     - managementRole: string (optional, <= 60)
+//     - lgpdAcceptedAt: timestamp | string (optional, 10..40)
+//     - turma: string (required; official turma 1º A..3º D for students, <= 60)
+//     - course: string (optional, <= 80)
+//     - dtTurma: string (optional, '' or official turma)
+//     - teachingTurmas: list<string> (optional, <= 12 official turmas)
+//     - subjectSpecialty: string (optional, <= 160)
+//     - skills: list<string> (optional, <= 14 valid SkillId values)
+//     - customSkills: list<string> (optional, <= 10 strings, each 1..40)
+//     - preference: string (optional, enum: 'apresentacao' | 'bastidores' | 'equilibrado')
+//     - bio: string (optional, <= 300)
+//     - photoUrl: string (optional, '' or http(s) URL, <= 500)
+//     - googleUid: string (optional, immutable, <= 128)
+//     - createdAt: timestamp | string (optional, immutable, 10..40)
+//
+// Collection: roster/{studentId}
+//   Document ID: studentId (matches id)
+//   Non-PII class roster (NO email, phone, or private settings)
+//   Fields:
+//     - id: string (required, immutable, == studentId, 1..128)
+//     - name: string (required, 2..80)
+//     - role: string (required, == 'student')
+//     - isLeader: bool (optional)
+//     - turma: string (required, official turma)
+//     - course: string (optional, <= 80)
+//     - skills: list<string> (required, <= 14 valid SkillId values)
+//     - customSkills: list<string> (optional, <= 10 strings, each 1..40)
+//     - preference: string (required, enum: 'apresentacao' | 'bastidores' | 'equilibrado')
+//     - bio: string (optional, <= 300)
+//     - photoUrl: string (optional, '' or http(s) URL, <= 500)
+//     - ownerUid: string (optional, immutable, 1..128)
+//
+// Collection: moods/{moodId}
+//   Document ID: moodId (strictly private to owning student)
+//   Fields:
+//     - id: string (optional, immutable, 1..128)
+//     - userId: string (required, immutable, == request.auth.uid)
+//     - turma: string (optional, official turma)
+//     - date: string (required, immutable, YYYY-MM-DD)
+//     - mood: string (required, valid MoodId)
+//     - factors: list<string> (optional, <= 8 strings, each 1..60)
+//     - note: string (optional, <= 500)
+//     - updatedAt: timestamp | string (optional, 10..40)
+//
+// Collection: moodDailyStats/{docId}
+//   Document ID: {turma}_{date}
+//   Anonymous aggregated counts (NO userId, note, name, or email)
+//   Fields:
+//     - turma: string (required, immutable, official turma)
+//     - date: string (required, immutable, YYYY-MM-DD)
+//     - totalCount: int (required, 0..500)
+//     - goodCount: int (required, 0..500)
+//     - neutralCount: int (required, 0..500)
+//     - badCount: int (required, 0..500)
+//     - byMood: map (optional, keys restricted to valid MoodId values)
+//     - factors: map (optional, <= 20 entries)
+//     - updatedAt: timestamp | string (optional, 10..40)
+//
+// Collection: draws/{drawId}
+//   Document ID: drawId
+//   Fields:
+//     - id: string (optional, immutable, 1..128)
+//     - turma: string (required, immutable, official turma)
+//     - subject: string (required, 1..80)
+//     - createdById: string (required, immutable, == teacher uid)
+//     - createdByName: string (required, 2..80)
+//     - createdAt: timestamp | string (required, immutable, 10..40)
+//     - teams: list<map> (required, 1..30)
+//     - metrics: map (required, exact metric keys)
+//
+// Collection: alerts/{alertId}
+//   Document ID: alertId
+//   CONFIDENTIAL Red Alerts — accessible ONLY to owning student and Support Coordinator
+//   Fields:
+//     - id, protocol, reporterId (immutable), reporterName, reporterEmail, reporterTurma,
+//       directorName, category (immutable), location, incidentDate, description (immutable),
+//       formattedSupportMessage, supportTargetEmail, emailDeliveryStatus, emailDeliveryNote,
+//       status ('recebido' | 'em_acolhimento' | 'resolvido'), managementNote, messages,
+//       updatedByName, createdAt (immutable), updatedAt
+//
+// Collection: alertCalendar/{docId}
+//   Document ID: {turma}_{date}
+//   Anonymous daily alert counters (NO reporter PII, description, or messages)
+//   Fields:
+//     - turma: string (required, immutable, official turma)
+//     - date: string (required, immutable, YYYY-MM-DD)
+//     - count, openCount, resolvedCount: int (required, 0..500)
+//     - byTurma: map (optional, <= 15 entries)
+//     - updatedAt: timestamp | string (optional, 10..40)
+//
+// Collection: teacherNotes/{noteId}
+//   Fields: id, teacherId (required, == uid), teacherName, turma, date, subject, message, createdAt
+//
+// Collection: directorNotices/{noticeId}
+//   Fields: id, teacherId (required, == uid), teacherName, senderRole, senderSubject,
+//           turma, scope ('geral' | 'dt' | 'teacher' | 'group'),
+//           targetAudience ('students' | 'teachers' | 'dt' | 'both'),
+//           recipientIds, recipientNames, publicTurmaKey, groupMeta,
+//           kind, title, message, createdAt
+//
+// Collection: stickers/{moodId}
+//   Fields: moodId (required, == document moodId), imageUrl (<= 900000), teacherName, updatedByName, updatedAt
+//
+// Collection: staffDirectory/{staffId}
+//   Fields: id, number, name, email, role, subject, dtTurma, teachingTurmas, isSupportLead
+//
+// Collection: config/support
+//   Fields: supportName, supportEmail, updatedAt (Coordinator ONLY)
+//
+// Collection: config/publicSupport
+//   Fields: supportName, updatedAt (NO email)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function userData() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
+    }
+
+    function isEmailVerifiedOrOmitted() {
+      return !('email_verified' in request.auth.token) ||
+        request.auth.token.email_verified == true;
+    }
+
+    function isCoordinator() {
+      return hasAuthEmail() && isEmailVerifiedOrOmitted() && (
+        request.auth.token.email.lower() == 'milca.ferreira@prof.ce.gov.br' ||
+        (
+          exists(/databases/$(database)/documents/config/support) &&
+          'supportEmail' in get(/databases/$(database)/documents/config/support).data &&
+          get(/databases/$(database)/documents/config/support).data.supportEmail is string &&
+          get(/databases/$(database)/documents/config/support).data.supportEmail.size() > 0 &&
+          get(/databases/$(database)/documents/config/support).data.supportEmail.lower() == request.auth.token.email.lower()
+        )
+      );
+    }
+
+    function isManagement() {
+      return hasUserDoc() && userData().role == 'management';
+    }
+
+    function isTeacher() {
+      return hasUserDoc() && userData().role == 'teacher';
+    }
+
+    function isStaff() {
+      return isTeacher() || isManagement() || isCoordinator();
+    }
+
+    function isStudent() {
+      return hasUserDoc() && userData().role == 'student';
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 4 &&
+        email.size() <= 120 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidDateKey(dateStr) {
+      return dateStr is string &&
+        dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimestampOrIso(val) {
+      return (val is timestamp) ||
+        (val is string && val.size() >= 10 && val.size() <= 40);
+    }
+
+    function isValidTurma(turma) {
+      return turma is string && turma in [
+        '1º A', '1º B', '1º C', '1º D',
+        '2º A', '2º B', '2º C', '2º D',
+        '3º A', '3º B', '3º C', '3º D'
+      ];
+    }
+
+    function isValidSkillsList(skills) {
+      return skills is list &&
+        skills.size() <= 14 &&
+        skills.hasOnly([
+          'oratoria', 'roteiro', 'design', 'logica', 'organizacao',
+          'tecnologia', 'pesquisa', 'mediacao', 'edicao_video', 'lideranca',
+          'fotografia', 'teatro_expressao', 'experimentacao', 'idiomas'
+        ]);
+    }
+
+    function isValidShortString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidStringListBounded10(items, maxLen) {
+      return items is list && items.size() <= 10 &&
+        (items.size() < 1 || isValidShortString(items[0], maxLen)) &&
+        (items.size() < 2 || isValidShortString(items[1], maxLen)) &&
+        (items.size() < 3 || isValidShortString(items[2], maxLen)) &&
+        (items.size() < 4 || isValidShortString(items[3], maxLen)) &&
+        (items.size() < 5 || isValidShortString(items[4], maxLen)) &&
+        (items.size() < 6 || isValidShortString(items[5], maxLen)) &&
+        (items.size() < 7 || isValidShortString(items[6], maxLen)) &&
+        (items.size() < 8 || isValidShortString(items[7], maxLen)) &&
+        (items.size() < 9 || isValidShortString(items[8], maxLen)) &&
+        (items.size() < 10 || isValidShortString(items[9], maxLen));
+    }
+
+    function isValidStringListBounded8(items, maxLen) {
+      return items is list && items.size() <= 8 &&
+        (items.size() < 1 || isValidShortString(items[0], maxLen)) &&
+        (items.size() < 2 || isValidShortString(items[1], maxLen)) &&
+        (items.size() < 3 || isValidShortString(items[2], maxLen)) &&
+        (items.size() < 4 || isValidShortString(items[3], maxLen)) &&
+        (items.size() < 5 || isValidShortString(items[4], maxLen)) &&
+        (items.size() < 6 || isValidShortString(items[5], maxLen)) &&
+        (items.size() < 7 || isValidShortString(items[6], maxLen)) &&
+        (items.size() < 8 || isValidShortString(items[7], maxLen));
+    }
+
+    function isValidTurmaList(items) {
+      return items is list &&
+        items.size() <= 12 &&
+        items.hasOnly([
+          '1º A', '1º B', '1º C', '1º D',
+          '2º A', '2º B', '2º C', '2º D',
+          '3º A', '3º B', '3º C', '3º D'
+        ]);
+    }
+
+    function isValidPreference(pref) {
+      return pref is string && pref in ['apresentacao', 'bastidores', 'equilibrado'];
+    }
+
+    function isValidMoodId(mood) {
+      return mood is string && mood in [
+        'acolhido', 'animado', 'tranquilo', 'focado',
+        'neutro', 'cansado', 'excluido', 'sobrecarregado'
+      ];
+    }
+
+    function isAlunoEmail(email) {
+      return email is string && email.lower().matches('.*@aluno\\.ce\\.gov\\.br$');
+    }
+
+    function isVerifiedProfEmail() {
+      return hasAuthEmail() &&
+        isEmailVerifiedOrOmitted() &&
+        request.auth.token.email.lower().matches('.*@prof\\.ce\\.gov\\.br$');
+    }
+
+    function hasCustomRoleClaim(roleName) {
+      return isSignedIn() &&
+        'role' in request.auth.token &&
+        request.auth.token.role == roleName;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields([
+          'id', 'name', 'email', 'role', 'isLeader', 'isSupportCoordinator',
+          'managementRole', 'lgpdAcceptedAt', 'turma', 'course', 'dtTurma',
+          'teachingTurmas', 'subjectSpecialty', 'skills', 'customSkills',
+          'preference', 'bio', 'photoUrl', 'googleUid', 'createdAt'
+        ]) &&
+        hasRequiredFields(['name', 'email', 'role', 'turma']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        isValidEmail(data.email) &&
+        data.role in ['student', 'teacher', 'management'] &&
+        (!isAlunoEmail(data.email) || data.role == 'student') &&
+        data.turma is string && data.turma.size() >= 1 && data.turma.size() <= 60 &&
+        (data.role != 'student' || isValidTurma(data.turma)) &&
+        (!('isLeader' in data) || data.isLeader is bool) &&
+        (!('isSupportCoordinator' in data) || data.isSupportCoordinator is bool) &&
+        (!data.get('isSupportCoordinator', false) || isCoordinator()) &&
+        (!('managementRole' in data) || (data.managementRole is string && data.managementRole.size() <= 60)) &&
+        (!('lgpdAcceptedAt' in data) || isValidTimestampOrIso(data.lgpdAcceptedAt)) &&
+        (!('course' in data) || (data.course is string && data.course.size() <= 80)) &&
+        (!('dtTurma' in data) || (data.dtTurma is string && (data.dtTurma == '' || isValidTurma(data.dtTurma)))) &&
+        (!('teachingTurmas' in data) || isValidTurmaList(data.teachingTurmas)) &&
+        (!('subjectSpecialty' in data) || (data.subjectSpecialty is string && data.subjectSpecialty.size() <= 160)) &&
+        (!('skills' in data) || isValidSkillsList(data.skills)) &&
+        (!('customSkills' in data) || isValidStringListBounded10(data.customSkills, 40)) &&
+        (!('preference' in data) || isValidPreference(data.preference)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 300)) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && (data.photoUrl == '' || isValidUrl(data.photoUrl)))) &&
+        (!('googleUid' in data) || (data.googleUid is string && data.googleUid.size() <= 128)) &&
+        (!('createdAt' in data) || isValidTimestampOrIso(data.createdAt));
+    }
+
+    function canSelfCreateRole(role) {
+      return role == 'student' ||
+        (
+          role == 'teacher' &&
+          (!hasAuthEmail() || !isAlunoEmail(request.auth.token.email)) &&
+          (
+            isVerifiedProfEmail() ||
+            (hasAuthEmail() && isEmailVerifiedOrOmitted()) ||
+            isCoordinator() ||
+            isManagement() ||
+            hasCustomRoleClaim('teacher')
+          )
+        ) ||
+        (
+          role == 'management' &&
+          (
+            isCoordinator() ||
+            isManagement() ||
+            isVerifiedProfEmail() ||
+            (hasAuthEmail() && isEmailVerifiedOrOmitted() && request.auth.token.email.lower() == 'prof.horacioalves@gmail.com') ||
+            hasCustomRoleClaim('management')
+          )
+        );
+    }
+
+    function isValidRosterItem(data, studentId) {
+      return hasOnlyAllowedFields([
+          'id', 'name', 'role', 'isLeader', 'turma', 'course',
+          'skills', 'customSkills', 'preference', 'bio', 'photoUrl', 'ownerUid'
+        ]) &&
+        hasRequiredFields(['id', 'name', 'role', 'turma', 'skills', 'preference']) &&
+        data.id is string && data.id == studentId && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.role == 'student' &&
+        (!('isLeader' in data) || data.isLeader is bool) &&
+        isValidTurma(data.turma) &&
+        (!('course' in data) || (data.course is string && data.course.size() <= 80)) &&
+        isValidSkillsList(data.skills) &&
+        (!('customSkills' in data) || isValidStringListBounded10(data.customSkills, 40)) &&
+        isValidPreference(data.preference) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 300)) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && (data.photoUrl == '' || isValidUrl(data.photoUrl)))) &&
+        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128));
+    }
+
+    function isValidMoodEntry(data) {
+      return hasOnlyAllowedFields([
+          'id', 'userId', 'turma', 'date', 'mood', 'factors', 'note', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['userId', 'date', 'mood']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        data.userId is string && data.userId == request.auth.uid &&
+        (!('turma' in data) || isValidTurma(data.turma)) &&
+        isValidDateKey(data.date) &&
+        isValidMoodId(data.mood) &&
+        (!('factors' in data) || isValidStringListBounded8(data.factors, 60)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        (!('updatedAt' in data) || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidMoodDailyStats(data) {
+      return !data.keys().hasAny(['userId', 'note', 'name', 'email', 'reporterId', 'reporterName', 'reporterEmail']) &&
+        hasOnlyAllowedFields([
+          'turma', 'date', 'totalCount', 'goodCount', 'neutralCount',
+          'badCount', 'byMood', 'factors', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['turma', 'date', 'totalCount', 'goodCount', 'neutralCount', 'badCount']) &&
+        isValidTurma(data.turma) &&
+        isValidDateKey(data.date) &&
+        data.totalCount is int && data.totalCount >= 0 && data.totalCount <= 500 &&
+        data.goodCount is int && data.goodCount >= 0 && data.goodCount <= 500 &&
+        data.neutralCount is int && data.neutralCount >= 0 && data.neutralCount <= 500 &&
+        data.badCount is int && data.badCount >= 0 && data.badCount <= 500 &&
+        (!('byMood' in data) || (
+          data.byMood is map &&
+          data.byMood.keys().hasOnly([
+            'acolhido', 'animado', 'tranquilo', 'focado',
+            'neutro', 'cansado', 'excluido', 'sobrecarregado'
+          ])
+        )) &&
+        (!('factors' in data) || (data.factors is map && data.factors.size() <= 20)) &&
+        (!('updatedAt' in data) || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidDraw(data) {
+      return hasOnlyAllowedFields([
+          'id', 'turma', 'subject', 'createdById', 'createdByName', 'createdAt', 'teams', 'metrics'
+        ]) &&
+        hasRequiredFields(['turma', 'subject', 'createdById', 'createdByName', 'createdAt', 'teams', 'metrics']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        isValidTurma(data.turma) &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.createdById is string && data.createdById == request.auth.uid &&
+        data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80 &&
+        isValidTimestampOrIso(data.createdAt) &&
+        data.teams is list && data.teams.size() >= 1 && data.teams.size() <= 30 &&
+        data.metrics is map &&
+        data.metrics.keys().hasOnly([
+          'totalStudents', 'teamCount', 'newPairingsPercent', 'avgSkillCoverage', 'totalSkillsPossible'
+        ]);
+    }
+
+    function isValidAlert(data) {
+      return hasOnlyAllowedFields([
+          'id', 'protocol', 'reporterId', 'reporterName', 'reporterEmail',
+          'reporterTurma', 'directorName', 'category', 'location', 'incidentDate',
+          'description', 'formattedSupportMessage', 'supportTargetEmail',
+          'emailDeliveryStatus', 'emailDeliveryNote', 'status', 'managementNote',
+          'messages', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['reporterId', 'category', 'description', 'status']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 40)) &&
+        data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+        (!('reporterName' in data) || (data.reporterName is string && data.reporterName.size() <= 80)) &&
+        (!('reporterEmail' in data) || (data.reporterEmail is string && data.reporterEmail.size() <= 120)) &&
+        (!('reporterTurma' in data) || isValidTurma(data.reporterTurma)) &&
+        (!('directorName' in data) || (data.directorName is string && data.directorName.size() <= 80)) &&
+        data.category is string && data.category in [
+          'racismo', 'lgbtfobia', 'machismo', 'capacitismo',
+          'exclusao_bullying', 'socioeconomico', 'outro'
+        ] &&
+        (!('location' in data) || (data.location is string && data.location.size() >= 2 && data.location.size() <= 100)) &&
+        (!('incidentDate' in data) || isValidDateKey(data.incidentDate)) &&
+        data.description is string && data.description.size() >= 10 && data.description.size() <= 1500 &&
+        (!('formattedSupportMessage' in data) || (data.formattedSupportMessage is string && data.formattedSupportMessage.size() <= 3000)) &&
+        (!('supportTargetEmail' in data) || (data.supportTargetEmail is string && data.supportTargetEmail.size() <= 120)) &&
+        (!('emailDeliveryStatus' in data) || data.emailDeliveryStatus in ['sent', 'queued_no_smtp', 'awaiting_email']) &&
+        (!('emailDeliveryNote' in data) || (data.emailDeliveryNote is string && data.emailDeliveryNote.size() <= 300)) &&
+        data.status in ['recebido', 'em_acolhimento', 'resolvido'] &&
+        (!('managementNote' in data) || (data.managementNote is string && data.managementNote.size() <= 1000)) &&
+        (!('messages' in data) || (data.messages is list && data.messages.size() <= 100)) &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 80)) &&
+        (!('createdAt' in data) || isValidTimestampOrIso(data.createdAt)) &&
+        (!('updatedAt' in data) || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidAlertMessageItem(msg) {
+      return msg is map &&
+        msg.keys().hasOnly(['id', 'senderRole', 'senderName', 'body', 'createdAt']) &&
+        msg.keys().hasAll(['id', 'senderRole', 'senderName', 'body', 'createdAt']) &&
+        msg.id is string && msg.id.size() >= 1 && msg.id.size() <= 80 &&
+        msg.senderRole == 'student' &&
+        msg.senderName is string && msg.senderName.size() >= 1 && msg.senderName.size() <= 80 &&
+        msg.body is string && msg.body.size() >= 2 && msg.body.size() <= 1000 &&
+        isValidTimestampOrIso(msg.createdAt);
+    }
+
+    function isValidAlertCalendar(data) {
+      return !data.keys().hasAny([
+          'reporterId', 'reporterName', 'reporterEmail',
+          'description', 'managementNote', 'messages'
+        ]) &&
+        hasOnlyAllowedFields([
+          'turma', 'date', 'count', 'openCount', 'resolvedCount', 'byTurma', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['turma', 'date', 'count', 'openCount', 'resolvedCount']) &&
+        isValidTurma(data.turma) &&
+        isValidDateKey(data.date) &&
+        data.count is int && data.count >= 0 && data.count <= 500 &&
+        data.openCount is int && data.openCount >= 0 && data.openCount <= 500 &&
+        data.resolvedCount is int && data.resolvedCount >= 0 && data.resolvedCount <= 500 &&
+        (!('byTurma' in data) || (data.byTurma is map && data.byTurma.size() <= 15)) &&
+        (!('updatedAt' in data) || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidTeacherNote(data) {
+      return hasOnlyAllowedFields([
+          'id', 'teacherId', 'teacherName', 'turma', 'date', 'subject', 'message', 'createdAt'
+        ]) &&
+        hasRequiredFields(['teacherId', 'teacherName', 'turma', 'date', 'subject', 'message', 'createdAt']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        data.teacherId is string && data.teacherId == request.auth.uid &&
+        data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 80 &&
+        isValidTurma(data.turma) &&
+        isValidDateKey(data.date) &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.message is string && data.message.size() >= 4 && data.message.size() <= 1000 &&
+        isValidTimestampOrIso(data.createdAt);
+    }
+
+    function isValidDirectorNotice(data) {
+      return hasOnlyAllowedFields([
+          'id', 'teacherId', 'teacherName', 'senderRole', 'senderSubject',
+          'turma', 'scope', 'targetAudience', 'recipientIds', 'recipientNames',
+          'publicTurmaKey', 'groupMeta', 'kind', 'title', 'message', 'createdAt'
+        ]) &&
+        hasRequiredFields(['teacherId', 'teacherName', 'turma', 'kind', 'title', 'message', 'createdAt']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        data.teacherId is string && data.teacherId == request.auth.uid &&
+        data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 80 &&
+        (!('senderRole' in data) || data.senderRole in ['teacher', 'management']) &&
+        (!('senderSubject' in data) || (data.senderSubject is string && data.senderSubject.size() <= 120)) &&
+        (data.turma == 'GERAL' || isValidTurma(data.turma)) &&
+        (!('scope' in data) || data.scope in ['geral', 'dt', 'teacher', 'group']) &&
+        (!('targetAudience' in data) || data.targetAudience in ['students', 'teachers', 'dt', 'both']) &&
+        (!('recipientIds' in data) || (data.recipientIds is list && data.recipientIds.size() <= 60)) &&
+        (!('recipientNames' in data) || (data.recipientNames is list && data.recipientNames.size() <= 60)) &&
+        (!('publicTurmaKey' in data) || (data.publicTurmaKey is string && (data.publicTurmaKey == '' || isValidTurma(data.publicTurmaKey)))) &&
+        (!('groupMeta' in data) || (
+          data.groupMeta is map &&
+          data.groupMeta.keys().hasOnly(['drawId', 'subject', 'turma', 'teamNumber', 'teamName', 'memberNames']) &&
+          (!('drawId' in data.groupMeta) || (data.groupMeta.drawId is string && data.groupMeta.drawId.size() <= 128)) &&
+          (!('subject' in data.groupMeta) || (data.groupMeta.subject is string && data.groupMeta.subject.size() <= 120)) &&
+          (!('turma' in data.groupMeta) || isValidTurma(data.groupMeta.turma)) &&
+          (!('teamNumber' in data.groupMeta) || (data.groupMeta.teamNumber is int && data.groupMeta.teamNumber >= 1 && data.groupMeta.teamNumber <= 100)) &&
+          (!('teamName' in data.groupMeta) || (data.groupMeta.teamName is string && data.groupMeta.teamName.size() <= 80)) &&
+          data.groupMeta.memberNames is list &&
+          data.groupMeta.memberNames.size() <= 30
+        )) &&
+        data.kind in ['aviso', 'recado'] &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 4 && data.message.size() <= 1000 &&
+        isValidTimestampOrIso(data.createdAt);
+    }
+
+    function isValidSticker(data, moodId) {
+      return hasOnlyAllowedFields(['moodId', 'imageUrl', 'teacherName', 'updatedByName', 'updatedAt']) &&
+        hasRequiredFields(['moodId', 'imageUrl', 'updatedAt']) &&
+        isValidMoodId(data.moodId) && data.moodId == moodId &&
+        data.imageUrl is string && data.imageUrl.size() >= 10 && data.imageUrl.size() <= 900000 &&
+        (data.imageUrl.matches('^data:image/.*') || isValidUrl(data.imageUrl)) &&
+        (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 60)) &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 80)) &&
+        isValidTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidStaffEntry(data) {
+      return hasOnlyAllowedFields([
+          'id', 'number', 'name', 'email', 'role', 'subject',
+          'dtTurma', 'teachingTurmas', 'isSupportLead'
+        ]) &&
+        hasRequiredFields(['name', 'role']) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        (!('number' in data) || (data.number is int && data.number >= 0 && data.number <= 5000)) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120 && (data.email == '' || isValidEmail(data.email)))) &&
+        data.role in ['teacher', 'support', 'management'] &&
+        (!('subject' in data) || (data.subject is string && data.subject.size() <= 160)) &&
+        (!('dtTurma' in data) || (data.dtTurma is string && (data.dtTurma == '' || isValidTurma(data.dtTurma)))) &&
+        (!('teachingTurmas' in data) || isValidTurmaList(data.teachingTurmas)) &&
+        (!('isSupportLead' in data) || data.isSupportLead is bool);
+    }
+
+    function isValidSupportConfig(data) {
+      return hasOnlyAllowedFields(['supportName', 'supportEmail', 'updatedAt']) &&
+        hasRequiredFields(['supportName', 'supportEmail']) &&
+        data.supportName is string && data.supportName.size() >= 2 && data.supportName.size() <= 80 &&
+        data.supportEmail is string && data.supportEmail.size() <= 120 &&
+        (data.supportEmail == '' || isValidEmail(data.supportEmail)) &&
+        (!('updatedAt' in data) || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidPublicSupportConfig(data) {
+      return !data.keys().hasAny(['supportEmail', 'email']) &&
+        hasOnlyAllowedFields(['supportName', 'updatedAt']) &&
+        hasRequiredFields(['supportName']) &&
+        data.supportName is string && data.supportName.size() >= 2 && data.supportName.size() <= 80 &&
+        (!('updatedAt' in data) || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Users (PII-sensitive: strictly owner or school staff; students CANNOT read other users)
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isManagement() || isCoordinator() || isTeacher();
+
+      allow create: if isSignedIn() &&
+        isValidUser(request.resource.data) &&
+        (!('id' in request.resource.data) || request.resource.data.id == uid) &&
+        (
+          // Self-registration
+          (
+            isOwner(uid) &&
+            (!hasAuthEmail() || request.resource.data.email.lower() == request.auth.token.email.lower()) &&
+            (!hasAuthEmail() || !isAlunoEmail(request.auth.token.email) || request.resource.data.role == 'student') &&
+            canSelfCreateRole(request.resource.data.role)
+          ) ||
+          // Management / Coordinator creating user or pre-registered student doc
+          (
+            (isManagement() || isCoordinator()) &&
+            (!uid.matches('^stu_.*') || request.resource.data.role == 'student')
+          ) ||
+          // DT teacher pre-registering a synthetic student doc (stu_*) in their own DT turma
+          (
+            isTeacher() &&
+            uid.matches('^stu_.*') &&
+            request.resource.data.role == 'student' &&
+            userData().get('dtTurma', '') == request.resource.data.turma &&
+            !request.resource.data.get('isLeader', false)
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidUser(request.resource.data) &&
+        (
+          // Owner updating own profile (cannot change role, email, id, createdAt, googleUid, or self-promote)
+          (
+            isOwner(uid) &&
+            areImmutableFieldsUnchanged(['id', 'email', 'role', 'createdAt', 'googleUid']) &&
+            request.resource.data.role == resource.data.role &&
+            (!request.resource.data.get('isSupportCoordinator', false) || isCoordinator()) &&
+            (
+              request.resource.data.get('isLeader', false) == resource.data.get('isLeader', false) ||
+              isManagement() ||
+              isCoordinator() ||
+              (isTeacher() && userData().get('dtTurma', '') == resource.data.turma)
+            )
+          ) ||
+          // Management or Coordinator updating user record
+          (
+            (isManagement() || isCoordinator()) &&
+            areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+            (!resource.data.get('isSupportCoordinator', false) || isCoordinator()) &&
+            (!isAlunoEmail(resource.data.email) || request.resource.data.role == 'student')
+          ) ||
+          // DT teacher updating student's leader flag or skills/preference in their own DT turma
+          (
+            isTeacher() &&
+            resource.data.role == 'student' &&
+            userData().get('dtTurma', '') == resource.data.turma &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'isLeader', 'skills', 'customSkills', 'preference'
+            ])
+          )
+        );
+
+      allow delete: if (isManagement() || isCoordinator()) &&
+        (!resource.data.get('isSupportCoordinator', false) || isCoordinator());
+    }
+
+    // 2. Class Roster (Non-PII student profiles scoped by turma for students)
+    match /roster/{studentId} {
+      allow read: if isSignedIn() &&
+        (isStaff() || (isStudent() && resource.data.turma == userData().turma));
+
+      allow create: if isSignedIn() &&
+        isValidRosterItem(request.resource.data, studentId) &&
+        (
+          (
+            'ownerUid' in request.resource.data &&
+            request.resource.data.ownerUid == request.auth.uid &&
+            request.resource.data.role == 'student' &&
+            (!isStudent() || request.resource.data.turma == userData().turma)
+          ) ||
+          isManagement() ||
+          isCoordinator() ||
+          (isTeacher() && userData().get('dtTurma', '') == request.resource.data.turma)
+        );
+
+      allow update: if isSignedIn() &&
+        isValidRosterItem(request.resource.data, studentId) &&
+        areImmutableFieldsUnchanged(['id', 'ownerUid']) &&
+        (
+          (
+            'ownerUid' in resource.data &&
+            resource.data.ownerUid == request.auth.uid &&
+            request.resource.data.role == 'student' &&
+            request.resource.data.get('isLeader', false) == resource.data.get('isLeader', false)
+          ) ||
+          isManagement() ||
+          isCoordinator() ||
+          (
+            isTeacher() &&
+            userData().get('dtTurma', '') == resource.data.turma &&
+            userData().get('dtTurma', '') == request.resource.data.turma
+          )
+        );
+
+      allow delete: if isManagement() || isCoordinator();
+    }
+
+    // 3. Private Student Daily Mood Diary (STRICTLY PRIVATE: owner only; staff CANNOT read)
+    match /moods/{moodId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidMoodEntry(request.resource.data);
+
+      allow update: if isSignedIn() &&
+        resource.data.userId == request.auth.uid &&
+        areImmutableFieldsUnchanged(['id', 'userId', 'date']) &&
+        isValidMoodEntry(request.resource.data);
+
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // 4. Anonymous Mood Daily Stats (No PII; teachers restricted to their turmas)
+    match /moodDailyStats/{docId} {
+      allow read: if isManagement() ||
+        isCoordinator() ||
+        (
+          isTeacher() &&
+          (
+            resource.data.turma in userData().get('teachingTurmas', []) ||
+            resource.data.turma == userData().get('dtTurma', '') ||
+            resource.data.turma == userData().get('turma', '')
+          )
+        );
+
+      allow create: if isSignedIn() &&
+        isValidMoodDailyStats(request.resource.data) &&
+        (!isStudent() || request.resource.data.turma == userData().turma);
+
+      allow update: if isSignedIn() &&
+        isValidMoodDailyStats(request.resource.data) &&
+        areImmutableFieldsUnchanged(['turma', 'date']) &&
+        (!isStudent() || resource.data.turma == userData().turma);
+
+      allow delete: if isManagement() || isCoordinator();
+    }
+
+    // 5. Inclusive Team Draws (Teacher-only, strictly scoped to creator)
+    match /draws/{drawId} {
+      allow read: if isTeacher() && resource.data.createdById == request.auth.uid;
+
+      allow create: if isTeacher() &&
+        isValidDraw(request.resource.data) &&
+        (
+          request.resource.data.turma in userData().get('teachingTurmas', []) ||
+          request.resource.data.turma == userData().get('dtTurma', '') ||
+          request.resource.data.turma == userData().get('turma', '')
+        );
+
+      allow update: if isTeacher() &&
+        resource.data.createdById == request.auth.uid &&
+        areImmutableFieldsUnchanged(['id', 'turma', 'createdById', 'createdAt']) &&
+        isValidDraw(request.resource.data);
+
+      allow delete: if isTeacher() && resource.data.createdById == request.auth.uid;
+    }
+
+    // 6. CONFIDENTIAL Red Alerts (ONLY owning student and Support Coordinator)
+    match /alerts/{alertId} {
+      allow read: if isCoordinator() ||
+        (isSignedIn() && resource.data.reporterId == request.auth.uid);
+
+      allow create: if isStudent() &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.status == 'recebido' &&
+        (!('managementNote' in request.resource.data) || request.resource.data.managementNote == '') &&
+        (!('messages' in request.resource.data) || request.resource.data.messages.size() == 0) &&
+        isValidAlert(request.resource.data);
+
+      allow update: if isValidAlert(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'id', 'protocol', 'reporterId', 'reporterName', 'reporterEmail',
+          'reporterTurma', 'directorName', 'category', 'location',
+          'incidentDate', 'description', 'formattedSupportMessage',
+          'supportTargetEmail', 'createdAt'
+        ]) &&
+        (
+          (
+            isCoordinator() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'managementNote', 'messages', 'updatedByName', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSignedIn() &&
+            resource.data.reporterId == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['messages', 'updatedAt']) &&
+            'messages' in request.resource.data &&
+            request.resource.data.messages.size() == resource.data.get('messages', []).size() + 1 &&
+            isValidAlertMessageItem(request.resource.data.messages[request.resource.data.messages.size() - 1])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 7. Anonymous Alert Calendar Counters (DT of turma & Coordinator ONLY; no PII)
+    match /alertCalendar/{docId} {
+      allow read: if isCoordinator() ||
+        (isTeacher() && userData().get('dtTurma', '') == resource.data.turma);
+
+      allow create: if (
+          isCoordinator() ||
+          (isStudent() && request.resource.data.turma == userData().turma)
+        ) &&
+        isValidAlertCalendar(request.resource.data);
+
+      allow update: if (
+          isCoordinator() ||
+          (isStudent() && resource.data.turma == userData().turma)
+        ) &&
+        areImmutableFieldsUnchanged(['turma', 'date']) &&
+        isValidAlertCalendar(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // 8. Teacher "Meu Dia" Notes
+    match /teacherNotes/{noteId} {
+      allow read: if isStaff() || (isStudent() && resource.data.turma == userData().turma);
+
+      allow create: if isStaff() && isValidTeacherNote(request.resource.data);
+
+      allow update: if false;
+
+      allow delete: if isManagement() ||
+        isCoordinator() ||
+        (isStaff() && resource.data.teacherId == request.auth.uid);
+    }
+
+    // 9. Director Notices & School-wide Announcements
+    match /directorNotices/{noticeId} {
+      allow read: if isStaff() ||
+        (
+          isStudent() &&
+          (
+            resource.data.scope == 'geral' ||
+            ('publicTurmaKey' in resource.data && resource.data.publicTurmaKey == userData().turma) ||
+            ('recipientIds' in resource.data && request.auth.uid in resource.data.recipientIds) ||
+            ('recipientNames' in resource.data && userData().name in resource.data.recipientNames)
+          )
+        );
+
+      allow create: if isValidDirectorNotice(request.resource.data) &&
+        (
+          isManagement() ||
+          isCoordinator() ||
+          (
+            isTeacher() &&
+            request.resource.data.teacherId == request.auth.uid &&
+            request.resource.data.get('scope', 'dt') in ['dt', 'teacher', 'group'] &&
+            (
+              request.resource.data.turma in userData().get('teachingTurmas', []) ||
+              request.resource.data.turma == userData().get('dtTurma', '') ||
+              request.resource.data.turma == userData().get('turma', '')
+            ) &&
+            (
+              request.resource.data.get('scope', 'dt') != 'dt' ||
+              userData().get('dtTurma', '') == request.resource.data.turma
+            )
+          )
+        );
+
+      allow update: if false;
+
+      allow delete: if isManagement() ||
+        isCoordinator() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid);
+    }
+
+    // 10. Custom Teacher Emotion Stickers
+    match /stickers/{moodId} {
+      allow read: if isSignedIn();
+
+      allow create, update: if isStaff() && isValidSticker(request.resource.data, moodId);
+
+      allow delete: if isStaff() && isValidMoodId(moodId);
+    }
+
+    // 11. Institutional Staff Directory
+    match /staffDirectory/{staffId} {
+      allow read: if isStaff();
+
+      allow create, update: if (isManagement() || isCoordinator()) &&
+        isValidStaffEntry(request.resource.data);
+
+      allow delete: if isManagement() || isCoordinator();
+    }
+
+    // 12. Support Config (CONFIDENTIAL: Coordinator ONLY)
+    match /config/support {
+      allow read: if isCoordinator();
+
+      allow create, update: if isCoordinator() &&
+        isValidSupportConfig(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // 13. Public Support Display Name (Non-PII, NO email)
+    match /config/publicSupport {
+      allow read: if isSignedIn();
+
+      allow create, update: if isCoordinator() &&
+        isValidPublicSupportConfig(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // Default Deny-All Fallback
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

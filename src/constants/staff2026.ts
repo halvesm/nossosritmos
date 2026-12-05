@@ -4,6 +4,7 @@ export interface OfficialStaffMember {
   shortAliases?: string[];
   defaultRole: 'teacher' | 'support' | 'management';
   defaultSubject: string;
+  defaultDtTurma?: string;
 }
 
 export const SUPPORT_LEAD_NAME = 'Milca Verônica Gonçalves Ferreira';
@@ -25,6 +26,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['simone'],
     defaultRole: 'teacher',
     defaultSubject: 'Filosofia, Formação Cidadã',
+    defaultDtTurma: '3º C',
   },
   {
     number: 3,
@@ -39,6 +41,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['valdene', 'vald'],
     defaultRole: 'teacher',
     defaultSubject: 'Inglês, Inglês Técnico, Formação Cidadã',
+    defaultDtTurma: '2º A',
   },
   {
     number: 5,
@@ -67,6 +70,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['lavinia'],
     defaultRole: 'teacher',
     defaultSubject: 'Sociologia, Mundo do Trabalho, Formação Cidadã',
+    defaultDtTurma: '2º B',
   },
   {
     number: 9,
@@ -95,6 +99,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['wilker'],
     defaultRole: 'teacher',
     defaultSubject: 'Educação Física, Mundo do Trabalho, Formação Cidadã',
+    defaultDtTurma: '3º D',
   },
   {
     number: 13,
@@ -158,6 +163,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['ligia'],
     defaultRole: 'teacher',
     defaultSubject: 'Biologia, Formação Cidadã',
+    defaultDtTurma: '1º C',
   },
   {
     number: 22,
@@ -179,6 +185,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['marcio'],
     defaultRole: 'teacher',
     defaultSubject: 'Formação Cidadã, Projeto Interdisciplinar',
+    defaultDtTurma: '1º A',
   },
   {
     number: 25,
@@ -200,6 +207,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['socorro'],
     defaultRole: 'teacher',
     defaultSubject: 'Espanhol, Empreendedorismo, Formação Cidadã',
+    defaultDtTurma: '3º A',
   },
   {
     number: 28,
@@ -235,6 +243,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['nayra'],
     defaultRole: 'teacher',
     defaultSubject: 'Geografia, Formação Cidadã',
+    defaultDtTurma: '3º B',
   },
   {
     number: 33,
@@ -242,6 +251,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['rose', 'rozeilde'],
     defaultRole: 'teacher',
     defaultSubject: 'Português, Redação, Formação Cidadã',
+    defaultDtTurma: '1º D',
   },
   {
     number: 34,
@@ -263,6 +273,7 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['waldones'],
     defaultRole: 'teacher',
     defaultSubject: 'Matemática, Educação Digital, Formação Cidadã',
+    defaultDtTurma: '2º C',
   },
   {
     number: 37,
@@ -270,13 +281,15 @@ export const OFFICIAL_STAFF_2026: OfficialStaffMember[] = [
     shortAliases: ['iara'],
     defaultRole: 'teacher',
     defaultSubject: 'Português, Redação, Formação Cidadã',
+    defaultDtTurma: '1º B',
   },
   {
     number: 38,
-    name: 'Horácio Moura',
-    shortAliases: ['horacio'],
+    name: 'Horácio Alves Moura',
+    shortAliases: ['horacio', 'horacio alves', 'horacio moura'],
     defaultRole: 'teacher',
     defaultSubject: 'Educação Digital, Projeto Interdisciplinar',
+    defaultDtTurma: '2º D',
   },
   {
     number: 39,
